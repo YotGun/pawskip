@@ -1,16 +1,30 @@
 //! Flat paint for every surface. Colors are looked up in the figure's rest
 //! space, so markings stay attached to the body while it bends and turns.
-use crate::rig::V;
+use crate::{
+    model::bunny,
+    rig::{Frame3, V},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mat {
     Solid(u32),
     Body,
     Head,
-    Ear,
-    Leg { front: bool },
+    Ear {
+        left: bool,
+    },
+    Leg {
+        front: bool,
+    },
     Tail,
-    Cloth,
+    /// Cotton with vine scrolls, red or blue.
+    Cloth {
+        blue: bool,
+    },
+    Dots,
+    Knit,
+    Night,
+    Santa,
     Koban,
     Fleece,
     HoodEar,
@@ -33,8 +47,12 @@ pub struct Look {
     /// Spirals instead of eyes, turned by `spin`.
     pub dizzy: f32,
     pub spin: f32,
+    /// A wiggling nose.
+    pub sniff: f32,
     /// Where the head is, for the marks drawn around it.
-    pub head: V,
+    pub head: Frame3,
+    /// Height of the topmost ear or hat above the feet, on the page.
+    pub crown: f32,
 }
 
 struct Fur {
@@ -45,8 +63,12 @@ struct Fur {
     ear: u32,
     nose: u32,
     iris: u32,
+    /// Around the eyes, and the closed eyelids themselves.
+    ring: u32,
+    ink: u32,
+    lip: u32,
 }
-const FURS: [Fur; 4] = [
+const FURS: [Fur; 8] = [
     Fur {
         base: 0x92857a,
         dark: 0x564c47,
@@ -55,6 +77,9 @@ const FURS: [Fur; 4] = [
         ear: 0xdca894,
         nose: 0xb87468,
         iris: 0x8f9a5c,
+        ring: 0xb9a793,
+        ink: 0x4a3a33,
+        lip: 0x7a5a50,
     },
     Fur {
         base: 0xe99c50,
@@ -64,6 +89,9 @@ const FURS: [Fur; 4] = [
         ear: 0xf0ab95,
         nose: 0xd97f72,
         iris: 0xb98a35,
+        ring: 0xf6bd7c,
+        ink: 0x4a3a33,
+        lip: 0x7a5a50,
     },
     Fur {
         base: 0x3f3b43,
@@ -73,6 +101,9 @@ const FURS: [Fur; 4] = [
         ear: 0xc99089,
         nose: 0xc98079,
         iris: 0xd8b248,
+        ring: 0x6b6570,
+        ink: 0x8c8490,
+        lip: 0x7a5a50,
     },
     Fur {
         base: 0xa57d56,
@@ -82,9 +113,66 @@ const FURS: [Fur; 4] = [
         ear: 0xe3a39b,
         nose: 0xdc9488,
         iris: 0x17130f,
+        ring: 0xe6dacb,
+        ink: 0x4a3a33,
+        lip: 0x7a5a50,
+    },
+    // Calico. The light and dark tones are the patches.
+    Fur {
+        base: 0xf1e6d9,
+        dark: 0x4a4142,
+        light: 0xe2975a,
+        white: 0xf1e6d9,
+        ear: 0xe9b0a2,
+        nose: 0xd98c80,
+        iris: 0xa9a04c,
+        ring: 0xfaf2e6,
+        ink: 0x4a3a33,
+        lip: 0x7a5a50,
+    },
+    // Siamese, with dark points.
+    Fur {
+        base: 0xe6d5bf,
+        dark: 0x5f4d45,
+        light: 0xb39a85,
+        white: 0xf0e4d3,
+        ear: 0x8a6f66,
+        nose: 0x40332f,
+        iris: 0x5f9fd0,
+        ring: 0x86705f,
+        ink: 0xe0cdb8,
+        lip: 0x33282a,
+    },
+    // Smoky blue gray all over.
+    Fur {
+        base: 0x7d8794,
+        dark: 0x6c7683,
+        light: 0x929ca8,
+        white: 0x98a2ad,
+        ear: 0xb9a0a4,
+        nose: 0x59606c,
+        iris: 0x9cc06a,
+        ring: 0x99a3ae,
+        ink: 0x3a414c,
+        lip: 0x4b525e,
+    },
+    // Snow bunny.
+    Fur {
+        base: 0xe2dfe3,
+        dark: 0xe2dfe3,
+        light: 0xe2dfe3,
+        white: 0xfbf8f6,
+        ear: 0xf0b9b4,
+        nose: 0xe2918e,
+        iris: 0x17130f,
+        ring: 0xf6f3f2,
+        ink: 0x5d5460,
+        lip: 0x7a5a50,
     },
 ];
-pub const BUNNY: usize = 3;
+const CALICO: usize = 4;
+const SIAMESE: usize = 5;
+const SMOKY: usize = 6;
 const PUPIL: u32 = 0x17130f;
 
 /// Quick inline sine and cosine. Accurate to about one part in ten thousand,
@@ -138,7 +226,19 @@ impl Look {
             Mat::Leg { front } => {
                 // Height runs from the shoulder at 1 to the paw at 0.
                 let sock = match self.pet {
-                    BUNNY => return f.base,
+                    3 | 7 | SMOKY => return f.base,
+                    CALICO => {
+                        let patch = !front && p.1 > 0.62 + 0.06 * (p.0 * 0.9).wave();
+                        return if patch { f.light } else { f.base };
+                    }
+                    SIAMESE => {
+                        let edge = p.1 - 0.03 * (p.0 * 1.3).wave();
+                        return match edge {
+                            v if v < 0.40 => f.dark,
+                            v if v < 0.50 => f.light,
+                            _ => f.base,
+                        };
+                    }
                     _ if front => 0.26,
                     _ => 0.34,
                 };
@@ -151,10 +251,21 @@ impl Look {
                 }
             }
             Mat::Tail => {
-                if self.pet == BUNNY {
-                    return f.white;
-                }
                 let s = p.2;
+                match self.pet {
+                    3 | 7 => return f.white,
+                    SIAMESE => return if s < 0.1 { f.light } else { f.dark },
+                    SMOKY => return if s > 0.8 { f.dark } else { f.base },
+                    CALICO => {
+                        let s = s + 0.02 * (p.0 * 0.8).wave();
+                        return match s {
+                            v if v < 0.38 => f.light,
+                            v if v < 0.72 => f.dark,
+                            _ => f.base,
+                        };
+                    }
+                    _ => {}
+                }
                 if s > 0.84 {
                     f.dark
                 } else if striped {
@@ -170,10 +281,14 @@ impl Look {
                     f.base
                 }
             }
-            Mat::Ear => {
-                let w = if self.pet == BUNNY { 0.60 } else { 0.62 };
+            Mat::Ear { left } => {
+                let w = if bunny(self.pet) { 0.60 } else { 0.62 };
                 if p.2 > 0.05 && p.0.abs() < w && p.1 < 0.86 && p.1 > 0.02 {
                     f.ear
+                } else if self.pet == SIAMESE || (self.pet == CALICO && left) {
+                    f.dark
+                } else if self.pet == CALICO {
+                    f.light
                 } else if striped && (p.1 > 0.8 || p.2 < -0.2) {
                     if p.1 > 0.55 {
                         f.dark
@@ -184,7 +299,44 @@ impl Look {
                     f.base
                 }
             }
-            Mat::Cloth => cloth(p.0, p.1),
+            Mat::Cloth { blue } => cloth(p.0, p.1, blue),
+            Mat::Dots => {
+                let row = (p.1 / 4.2).floor();
+                let shift = if row as i32 % 2 == 0 { 0. } else { 2.1 };
+                let u = p.0 + shift;
+                let (x, y) = (u - ((u / 4.2).floor() + 0.5) * 4.2, p.1 - (row + 0.5) * 4.2);
+                if hyp(x, y) < 0.95 {
+                    0xfff3d8
+                } else {
+                    0xe0a43c
+                }
+            }
+            Mat::Knit => {
+                // Ribs that run up to the bobble.
+                if (p.0.atan2(p.2) * 13.).wave() > 0.45 {
+                    0x4f8f95
+                } else {
+                    0x62a5a9
+                }
+            }
+            Mat::Night => {
+                // Small golden stars on a violet sky.
+                let row = (p.1 / 7.).floor();
+                let a = p.0.atan2(p.2) * 1.1 + row * 0.9;
+                let (u, v) = ((a - a.floor() - 0.5) * 9., p.1 - (row + 0.5) * 7.);
+                if u.abs() + v.abs() + (u * v).abs() * 1.6 < 1.7 {
+                    0xf5cf62
+                } else {
+                    0x6c5b9b
+                }
+            }
+            Mat::Santa => {
+                if (p.1 * 0.8 + (p.0 * 0.5).wave()).wave() > 0.9 {
+                    0xba3339
+                } else {
+                    0xd2434a
+                }
+            }
             Mat::Koban => {
                 let p = p * 1.24;
                 let e = hyp(p.0 / 2.5, p.1 / 3.9);
@@ -283,13 +435,36 @@ impl Look {
         let V(x, y, z) = p;
         let side = x.abs();
         let wave = (z * 0.45).wave() * 0.9 + (side * 0.6).cowave() * 0.7;
-        if self.pet == BUNNY {
+        if bunny(self.pet) {
             // Only the belly is pale, and it shows once the bunny sits up.
             return if y < -5.5 && side < 9.4 - (z - 2.).abs() * 0.2 && z > -17. {
                 f.white
             } else {
                 f.base
             };
+        }
+        match self.pet {
+            SMOKY => return f.base,
+            SIAMESE => {
+                // A little darker along the back.
+                let back = y > 12. + wave * 0.5 && side < 6.5;
+                return if back { 0xd5bfa5 } else { f.base };
+            }
+            CALICO => {
+                // Big soft patches, different on both sides.
+                let blot = |cx: f32, cy: f32, cz: f32, r: f32| {
+                    let d = V((x - cx) * 0.8, y - cy, z - cz).len();
+                    d < r + 1.1 * (z * 0.7 + y * 0.5).wave()
+                };
+                return if blot(9., 9., -11., 10.) || blot(-10., 6., 6., 7.5) {
+                    f.light
+                } else if blot(-8., 11., -12., 9.) || blot(10., 10., 7.5, 6.5) {
+                    f.dark
+                } else {
+                    f.base
+                };
+            }
+            _ => {}
         }
         // White runs from the chin through the ruff to the belly.
         let bib = z > 9.5 + (y + 5.) * 0.55 + wave && side < 11.5 && y < 10.;
@@ -319,7 +494,7 @@ impl Look {
     fn head(&self, f: &Fur, p: V) -> u32 {
         let V(x, y, z) = p;
         let side = x.abs();
-        let bunny = self.pet == BUNNY;
+        let bunny = bunny(self.pet);
         if z > 1. {
             if let Some(c) = self.face(f, side, x, y) {
                 return c;
@@ -329,6 +504,32 @@ impl Look {
             let cheek = hyp((side - 7.4) / 9.6, (y + 7.6) / 5.4) < 1.
                 || (side < 8. && y < -4.6 && y > -14.);
             return if z > 3. && cheek { f.white } else { f.base };
+        }
+        match self.pet {
+            SMOKY => {
+                let muzzle = z > 4. && hyp(x / 7.6, (y + 7.4) / 4.6) < 1.;
+                return if muzzle { f.white } else { f.base };
+            }
+            SIAMESE => {
+                let d = hyp(x / 12.4, (y + 1.6) / 10.4) + 0.05 * (side * 0.9).wave();
+                return match d {
+                    d if z > 0. && d < 0.88 => f.dark,
+                    d if z > 0. && d < 1.08 => f.light,
+                    _ => f.base,
+                };
+            }
+            CALICO => {
+                let low = y < -5. + 0.8 * (x * 0.6).wave();
+                let mid = side < 2.4 + 0.5 * (y * 0.7).wave() && z > 0.;
+                return if low || mid {
+                    f.base
+                } else if x > 0. {
+                    f.light
+                } else {
+                    f.dark
+                };
+            }
+            _ => {}
         }
         // White muzzle and chin, widening over the lower cheeks.
         let mask = if self.pet == 2 {
@@ -374,11 +575,15 @@ impl Look {
     }
 
     fn face(&self, f: &Fur, side: f32, x: f32, y: f32) -> Option<u32> {
-        let bunny = self.pet == BUNNY;
+        let bunny = bunny(self.pet);
         let (ex, ey) = if bunny { (10., 1.2) } else { (8.8, 0.8) };
         let (rx, ry) = if bunny { (2.9, 3.5) } else { (3.7, 4.2) };
         let (dx, dy) = (side - ex, y - ey);
-        let ink = if self.pet == 2 { 0x8c8490 } else { 0x4a3a33 };
+        // Closed eyes have to stand out from every patch.
+        let ink = match self.pet {
+            CALICO if x < 0. => 0xa8989a,
+            _ => f.ink,
+        };
         if self.dizzy > 0.02 {
             let (sx, r) = (x.signum(), hyp(dx, dy));
             if r < 6.1 {
@@ -426,16 +631,10 @@ impl Look {
                 });
             }
             if hyp(dx / (rx + 1.35), dy / (ry * open + 1.35)) < 1. {
-                return Some(if bunny {
-                    0xe6dacb
-                } else if self.pet == 2 {
-                    0x6b6570
-                } else {
-                    f.light
-                });
+                return Some(f.ring);
             }
         }
-        let ny = if bunny { -2.4 } else { -4.4 };
+        let ny = if bunny { -2.4 + self.sniff } else { -4.4 };
         let d = y - ny;
         if self.mouth > 0.05 {
             let r = hyp(x / 2.5, (d + 4.4) / (3. * self.mouth));
@@ -453,17 +652,17 @@ impl Look {
             let stem = side < 0.42 && d < -1. && d > -3.3;
             let curl = side < 3.7 && (lip + (side * 0.86).wave() * 1.05).abs() < 0.5;
             if stem || curl {
-                return Some(0x7a5a50);
+                return Some(f.lip);
             }
         }
         None
     }
 }
 
-/// Karakusa print, cream vine scrolls on red cotton. `u` runs across the
-/// fabric and `v` along it.
-fn cloth(u: f32, v: f32) -> u32 {
-    const RED: u32 = 0xc93a31;
+/// Karakusa print, cream vine scrolls on cotton. `u` runs across the fabric
+/// and `v` along it.
+fn cloth(u: f32, v: f32, blue: bool) -> u32 {
+    let ground = if blue { 0x3d68a8 } else { 0xc93a31 };
     const VINE: u32 = 0xf1cfae;
     let (cw, ch) = (5.6, 5.2);
     let row = (v / ch).floor();
@@ -484,7 +683,7 @@ fn cloth(u: f32, v: f32) -> u32 {
     if r > 2.2 && wander < 0.3 {
         return VINE;
     }
-    RED
+    ground
 }
 
 #[cfg(test)]

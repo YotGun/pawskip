@@ -1,8 +1,8 @@
 //! Skeletons and poses. Lengths are model units, with a standing pet about
 //! 100 units tall. The figure faces +z and stands on y = 0.
 use crate::{
-    coat::{Look, Mat, BUNNY},
-    model::{smooth, Settings},
+    coat::{Look, Mat},
+    model::{bunny, smooth, Say, Settings},
     rig::*,
     wear,
 };
@@ -23,7 +23,7 @@ macro_rules! key {
 }
 key!(
     hip_y, hip_z, chest_y, chest_z, arch, neck_y, neck_z, nod, turn, lean, tail_up, tail_curl,
-    tail_side, ear_back, ear_out, lid, lift, roll, twist
+    tail_side, ear_back, ear_out, ear_l, ear_r, flop, perk, lid, lift, roll, twist
 );
 
 /// Things a bored pet does by itself.
@@ -68,6 +68,8 @@ pub struct Act {
     pub doze: f32,
     /// Seconds since the last click, or a large number.
     pub tap: f32,
+    /// The same for the click before, whose paw may still be busy.
+    pub past: f32,
     pub hold: bool,
     pub left: bool,
     /// Offset of the pointer from the feet, in model units on the ground.
@@ -91,6 +93,13 @@ pub struct Act {
     pub spin: f32,
     /// Seconds left of a meow.
     pub meow: f32,
+    pub say: Say,
+    /// Tilts its head at a link.
+    pub curious: f32,
+    /// Watches someone type.
+    pub typing: f32,
+    /// How far hats and bows lag behind. Forward, sideways and up.
+    pub sway: (f32, f32, f32),
     pub load: f32,
     /// No more letters over a sleeper.
     pub hush: f32,
@@ -128,6 +137,10 @@ fn stand(bunny: bool) -> Key {
         tail_side: 0.45,
         ear_back: if bunny { 0.12 } else { 0. },
         ear_out: 0.,
+        ear_l: 0.,
+        ear_r: 0.,
+        flop: 0.,
+        perk: 0.,
         lid: 0.,
         lift: 0.,
         roll: 0.,
@@ -258,7 +271,46 @@ fn track(t: f32, stops: &[(f32, f32)]) -> f32 {
     stops.last().unwrap().1
 }
 
-fn pose(bunny: bool, a: &Act) -> Key {
+/// The same random number between 0 and 1 for the same moment.
+fn chance(cell: f32, salt: f32) -> f32 {
+    ((cell * 12.9898 + salt * 78.233).sin() * 43758.547).rem_euclid(1.)
+}
+/// A small bump that comes once in every `every` seconds, never at the same
+/// point twice. Returns its strength and which one it is.
+fn now_and_then(t: f32, every: f32, length: f32, salt: f32) -> (f32, f32) {
+    let cell = (t / every).floor();
+    let start = (0.1 + 0.75 * chance(cell, salt)) * (every - length);
+    let u = (t - cell * every - start) / length;
+    let bump = if (0. ..1.).contains(&u) {
+        (u * PI).sin()
+    } else {
+        0.
+    };
+    (bump, cell)
+}
+/// Eyelids of a pet that is awake. Every fourth blink or so is a double one.
+fn blink(t: f32) -> f32 {
+    let (one, cell) = now_and_then(t, 3.7, 0.17, 1.);
+    let again = if chance(cell, 2.) < 0.27 {
+        now_and_then(t - 0.26, 3.7, 0.17, 1.).0
+    } else {
+        0.
+    };
+    smooth(one.max(again) * 1.7)
+}
+/// Quick flicks of one ear, now left and now right.
+fn flick(t: f32) -> (f32, f32) {
+    let (up, cell) = now_and_then(t, 5.3, 0.42, 3.);
+    let v = up * (0.6 + 0.4 * (t * 52.).cos());
+    if chance(cell, 4.) < 0.5 {
+        (v, 0.)
+    } else {
+        (0., v)
+    }
+}
+
+fn pose(pet: usize, a: &Act) -> Key {
+    let bunny = bunny(pet);
     let still = 1. - a.run.max(a.walk);
     let mut k = stand(bunny);
     let breath = (a.t * 2.6).sin();
@@ -274,13 +326,15 @@ fn pose(bunny: bool, a: &Act) -> Key {
     if a.sit > 0. {
         let mut s = sit(bunny);
         s.chest_y += breath * 0.5;
-        s.tail_side += (a.t * 1.9).sin() * 0.2;
+        // Some tails are never quite at rest.
+        let (rate, far) = match pet {
+            1 => (1.2, 0.16),
+            2 | 5 => (3.1, 0.3),
+            _ => (1.9, 0.2),
+        };
+        s.tail_side += (a.t * rate).sin() * far;
         if bunny {
             s.ear_out += 0.05 * (a.t * 9.).sin() * (a.t * 1.3).sin().max(0.);
-            for i in 0..2 {
-                let beat = (a.t * 11. + i as f32 * PI).sin() * a.wash;
-                s.paw[i].1 += 1.8 * beat;
-            }
         }
         k = k.mix(s, a.sit);
     }
@@ -292,7 +346,46 @@ fn pose(bunny: bool, a: &Act) -> Key {
     k.turn += to.clamp(-0.85, 0.85) * look;
     k.nod += 0.10 * look * still;
 
-    if a.scratch > 0. {
+    // Signs of life while it is awake.
+    let awake = (1. - a.doze) * (1. - a.lie);
+    if awake > 0.05 && a.tumble <= 0. {
+        k.lid = k.lid.max(blink(a.t) * smooth(awake * 3.));
+        let (l, r) = flick(a.t);
+        let far = if bunny { 0.42 } else { 0.55 } * awake;
+        k.ear_l += l * far;
+        k.ear_r += r * far;
+        // Both ears turn to something new for a moment.
+        k.perk += 0.32 * now_and_then(a.t, 7.9, 1.3, 5.).0.powf(0.4) * awake * still;
+    }
+    if a.curious > 0. {
+        let side = if a.yaw < 0. { 1. } else { -1. };
+        k.lean += side * 0.27 * a.curious * (1. - 0.5 * a.run);
+        k.neck_y += 1.6 * a.curious;
+        k.nod -= 0.04 * a.curious;
+        k.ear_back -= 0.10 * a.curious;
+        k.perk += 0.4 * a.curious;
+    }
+    if a.typing > 0. {
+        // The eyes go back and forth with the lines.
+        k.turn += 0.20 * (a.t * 1.9).sin() * a.typing;
+        k.nod += (0.10 + 0.05 * (a.t * 8.3).sin() * (a.t * 1.1).sin().max(0.)) * a.typing;
+        k.perk += 0.35 * a.typing;
+        k.tail_up += 0.12 * (a.t * 2.4).sin() * a.typing;
+    }
+
+    if a.scratch > 0. && bunny {
+        // Bunnies thump. Up slowly and down hard, with the ears on alert.
+        let u = (a.t * 2.3).fract();
+        let up = smooth(u / 0.55) * (1. - smooth((u - 0.72) / 0.1));
+        let s = a.scratch;
+        k.paw[BR] = k.paw[BR].mix(V(9.5, 4. + 11. * up, 6. + 3. * up), s);
+        k.lean += 0.10 * up * s;
+        k.ear_back -= 0.12 * s;
+        k.ear_out -= 0.10 * s;
+        k.perk += 0.5 * s;
+        k.neck_y += 2.5 * s;
+        k.lift += 0.9 * smooth((u - 0.8) / 0.04) * (1. - smooth((u - 0.86) / 0.1)) * s;
+    } else if a.scratch > 0. {
         // A hind foot drums behind the ear.
         let beat = (a.t * 27.).sin();
         k.paw[BR] = k.paw[BR].mix(V(21., 42. + 3.5 * beat, 6. + 3.5 * beat), a.scratch);
@@ -306,7 +399,27 @@ fn pose(bunny: bool, a: &Act) -> Key {
         k.ear_back += 0.3 * a.yawn;
         k.lid = k.lid.max(a.yawn);
     }
-    if a.wash > 0. && !bunny {
+    if a.wash > 0. && bunny {
+        // Both paws rub the cheeks in circles. Then one ear hangs down and
+        // slides through them.
+        let ear = smooth(((a.t * 1.7).sin() + 0.1) * 2.2);
+        for (i, sign) in [(FL, -1.), (FR, 1.)] {
+            let c = a.t * 10.5 + i as f32 * 0.5;
+            let face = V(
+                sign * (10.5 + 1.6 * c.cos()),
+                47.5 + 4.6 * c.sin(),
+                25.5 - 0.6 * c.sin(),
+            );
+            let slide = 4. * (a.t * 7. + 0.5 * sign).sin();
+            let hold = V(-21. + sign * 5.5, 50. + sign * 4. + slide, 14.);
+            k.paw[i] = k.paw[i].mix(face.mix(hold, ear), a.wash);
+        }
+        k.nod += (0.12 + 0.05 * (a.t * 10.5).sin()) * a.wash;
+        k.lean += 0.20 * ear * a.wash;
+        k.turn -= 0.12 * ear * a.wash;
+        k.flop += ear * a.wash;
+        k.lid = k.lid.max(a.wash);
+    } else if a.wash > 0. {
         // Lick the raised paw, then rub it over the cheek.
         let beat = (a.t * 9.5).sin();
         k.paw[FR] = k.paw[FR].mix(V(6.4, 47.5 + 4.2 * beat, 24.5 + 1.2 * beat), a.wash);
@@ -430,24 +543,15 @@ fn pose(bunny: bool, a: &Act) -> Key {
         k.hip_y -= 4. * up;
         k.nod += 0.16 * slam - 0.12 * up;
         k.lid *= 1. - up.max(slam);
-    } else if a.tap < TAP || a.hold {
-        let i = if a.left { FL } else { FR };
-        let sign = if a.left { -1. } else { 1. };
-        let t = if a.hold { a.tap.min(0.2) } else { a.tap };
-        let raise = track(t, &[(0., 0.), (0.09, 1.), (0.15, 0.), (TAP, 0.)]);
-        let strike = track(t, &[(0.09, 0.), (0.15, 1.), (0.25, 1.), (TAP, 0.)]);
-        // The strike lands on the pointer when it is within reach.
-        let goal = reach(a, sign, 31.);
-        k.paw[i] = k.paw[i]
-            .mix(V(sign * 34., 49., if bunny { 13. } else { 19. }), raise)
-            .mix(goal, strike);
-        k.lean += sign * (0.13 * raise - 0.10 * strike);
-        k.chest_y += 11. * raise - 3.5 * strike;
-        k.hip_y -= 3. * raise;
-        k.chest_z += -6. * raise + 3. * strike;
-        k.nod += 0.16 * strike - 0.1 * raise;
-        k.ear_back += if bunny { -0.1 * strike } else { 0.18 * strike };
-        k.lid *= 1. - raise.max(strike);
+    } else {
+        // The last paw finishes its swing while the next one strikes.
+        if a.past < TAP {
+            swat(&mut k, bunny, a, !a.left, a.past);
+        }
+        if a.tap < TAP || a.hold {
+            let t = if a.hold { a.tap.min(0.2) } else { a.tap };
+            swat(&mut k, bunny, a, a.left, t);
+        }
     }
     if a.startle < 0.3 {
         let up = (a.startle / 0.3 * PI).sin();
@@ -466,7 +570,7 @@ fn pose(bunny: bool, a: &Act) -> Key {
         k.lean += 0.22 * (turns * PI).sin();
         k.roll = over * PI * 0.94;
         // Stretched out with the face up, so the eyes show.
-        k.turn = k.turn * (1. - over);
+        k.turn *= 1. - over;
         k.neck_y += (2. - k.neck_y) * over;
         k.neck_z += (21. - k.neck_z) * over;
         k.nod += (0.95 - k.nod) * over;
@@ -492,6 +596,25 @@ fn pose(bunny: bool, a: &Act) -> Key {
         k.twist += 0.10 * (a.t * 5.).sin() * a.dizzy;
     }
     k
+}
+
+/// One slap at the toy, `t` seconds after the click.
+fn swat(k: &mut Key, bunny: bool, a: &Act, left: bool, t: f32) {
+    let (i, sign) = if left { (FL, -1.) } else { (FR, 1.) };
+    let raise = track(t, &[(0., 0.), (0.09, 1.), (0.15, 0.), (TAP, 0.)]);
+    let strike = track(t, &[(0.09, 0.), (0.15, 1.), (0.25, 1.), (TAP, 0.)]);
+    // The strike lands on the pointer when it is within reach.
+    let goal = reach(a, sign, 31.);
+    k.paw[i] = k.paw[i]
+        .mix(V(sign * 34., 49., if bunny { 13. } else { 19. }), raise)
+        .mix(goal, strike);
+    k.lean += sign * (0.13 * raise - 0.10 * strike);
+    k.chest_y += 11. * raise - 3.5 * strike;
+    k.hip_y -= 3. * raise;
+    k.chest_z += -6. * raise + 3. * strike;
+    k.nod += 0.16 * strike - 0.1 * raise;
+    k.ear_back += if bunny { -0.1 * strike } else { 0.18 * strike };
+    k.lid *= 1. - raise.max(strike);
 }
 
 /// A paw print on the toy, or as far toward it as the leg goes.
@@ -555,6 +678,37 @@ fn trick(k: &mut Key, bunny: bool, a: &Act) {
                 k.paw[i] = k.paw[i].mix(V(k.paw[i].0, 10., -30.), (fly * PI).sin());
             }
         }
+        Antic::Stretch if bunny => {
+            // Up on the toes to look around, like on a meadow.
+            let s = track(a.at, &[(0., 0.), (0.4, 1.), (1.3, 1.), (1.65, 0.)]);
+            let look = track(
+                a.at,
+                &[(0.35, 0.), (0.6, 1.), (0.8, 1.), (1.1, -1.), (1.4, 0.)],
+            );
+            let tall = Key {
+                hip_y: 18.,
+                hip_z: -5.,
+                chest_y: 43.,
+                chest_z: 0.,
+                arch: -1.,
+                neck_y: 21.,
+                neck_z: 5.,
+                nod: -0.12,
+                turn: 0.75 * look,
+                ear_back: -0.08,
+                ear_out: -0.06,
+                perk: 0.5,
+                lid: 0.,
+                paw: [
+                    V(-5.5, 36., 14.),
+                    V(5.5, 34.5, 15.),
+                    V(-8.5, 4., 0.),
+                    V(8.5, 4., 0.),
+                ],
+                ..*k
+            };
+            *k = k.mix(tall, s);
+        }
         Antic::Stretch => {
             let s = track(a.at, &[(0., 0.), (0.45, 1.), (1.2, 1.), (1.65, 0.)]);
             let bow = Key {
@@ -587,11 +741,13 @@ const TAIL: u8 = 6;
 
 /// Build the figure. The result can be rendered at any size.
 pub fn build(s: Settings, a: &Act) -> (Scene, Look) {
-    let bunny = s.pet == BUNNY;
-    let k = pose(bunny, a);
+    let bunny = bunny(s.pet);
+    let k = pose(s.pet, a);
     let mut sc = Scene::default();
+    sc.blobs.reserve(320);
     // Rolling happens around the middle of the body, not around the feet.
     let mid = 14. + 5. * a.curl;
+    let middle = mid;
     let root = Frame3 {
         o: V(0., k.lift + mid, 0.),
         m: Rot::y(a.yaw + k.twist)
@@ -636,13 +792,13 @@ pub fn build(s: Settings, a: &Act) -> (Scene, Look) {
             .then(Rot::z(-k.lean)),
     };
     // Neck and the fluffy ruff in front of it.
-    let up = spine(1.);
+    let neck = spine(1.);
     for t in [0.3, 0.55] {
-        let c = up.o.mix(h.o, t);
+        let c = neck.o.mix(h.o, t);
         let r = if bunny { 11. } else { 12. - t * 2. };
         sc.blobs.push(Blob {
             c,
-            m: up.m,
+            m: neck.m,
             r: V(r, r, r),
             rest: V(0., 0., 14. + 3. * t),
             scale: V(1., 1., 1.),
@@ -652,11 +808,12 @@ pub fn build(s: Settings, a: &Act) -> (Scene, Look) {
         });
     }
     if !bunny {
-        let ruff = sc.blob(up, V(0., -2., 6.5), V(9.5, 9., 8.), Mat::Body, 0);
+        let ruff = sc.blob(neck, V(0., -2., 6.5), V(9.5, 9., 8.), Mat::Body, 0);
         ruff.rest = V(0., -3., 17.);
     }
 
     // Head.
+    let first = sc.blobs.len();
     let covered = s.hat == 1 || s.hat == 4;
     let cheeks = s.hat != 1;
     if bunny {
@@ -690,8 +847,26 @@ pub fn build(s: Settings, a: &Act) -> (Scene, Look) {
     }
     if !covered {
         for sign in [-1., 1.] {
-            ear(&mut sc, h, sign, bunny, &k);
+            ear(&mut sc, h, sign, bunny, a.curl, &k);
         }
+    }
+
+    wear::hat(&mut sc, s.hat, h, a);
+    // The highest point on the page, so that nothing is drawn through it.
+    let (st, ct) = TILT.sin_cos();
+    let up = |v: V| v.1 * ct - v.2 * st;
+    let crown = sc.blobs[first..].iter().map(|b| {
+        let r = V(b.m.0 .1, b.m.1 .1, b.m.2 .1) * ct - V(b.m.0 .2, b.m.1 .2, b.m.2 .2) * st;
+        up(b.c) + V(r.0 * b.r.0, r.1 * b.r.1, r.2 * b.r.2).len()
+    });
+    let crown = crown.fold(f32::MIN, f32::max);
+
+    if a.curl > 0.05 {
+        // Fur closes over the belly and the collar, so it rolls like a ball.
+        let r = 19.5 * smooth(a.curl);
+        let ball = sc.blob(root, V(0., middle, 0.), V(r, r, r), Mat::Body, 0);
+        ball.rest = V(0., 3., -8.);
+        ball.scale = V(0.5, 0.4, 0.85);
     }
 
     // Legs. Fronts hang from the shoulders and backs from the hips.
@@ -730,9 +905,7 @@ pub fn build(s: Settings, a: &Act) -> (Scene, Look) {
     }
 
     tail(&mut sc, root.sub(hip, Rot::ID), spine(0.), bunny, a, &k);
-    wear::collar(&mut sc, s, root, up.o, h, a);
-    wear::hat(&mut sc, s.hat, h, a);
-
+    wear::collar(&mut sc, s, root, neck.o, h, a);
     (
         sc,
         Look {
@@ -746,10 +919,11 @@ pub fn build(s: Settings, a: &Act) -> (Scene, Look) {
                 } else {
                     0.
                 };
-                let say = if a.meow > 0.2 && a.meow < 1.22 {
-                    1.2
-                } else {
-                    0.
+                let say = match a.say {
+                    _ if !(0.2..1.22).contains(&a.meow) => 0.,
+                    Say::Hush => 0.,
+                    Say::Small => 0.7,
+                    _ => 1.2,
                 };
                 (a.yawn * 1.2).max(bow).max(say)
             },
@@ -760,30 +934,41 @@ pub fn build(s: Settings, a: &Act) -> (Scene, Look) {
             }),
             dizzy: a.dizzy,
             spin: a.t * 7.,
-            head: h.o,
+            sniff: if bunny {
+                0.35 * (a.t * 17.).sin() * (a.t * 0.9).sin().max(0.) * (1. - a.lie)
+            } else {
+                0.
+            },
+            head: h,
+            crown,
         },
     )
 }
 
-fn ear(sc: &mut Scene, h: Frame3, sign: f32, bunny: bool, k: &Key) {
+fn ear(sc: &mut Scene, h: Frame3, sign: f32, bunny: bool, curl: f32, k: &Key) {
+    // Tucked in while it rolls, or the ball would have a spike.
+    let tuck = 1. - 0.45 * curl;
     let (at, len, turn) = if bunny {
         (
             V(sign * 7.6, 12.6, -2.),
-            29.,
-            Rot::z(-sign * (0.10 + k.ear_out)),
+            29. * tuck,
+            // The left one can hang down next to the face.
+            Rot::z(-sign * (0.10 + k.ear_out) + if sign < 0. { 1.75 * k.flop } else { 0. }),
         )
     } else {
         (
             V(sign * 10.6, 9., -1.),
-            19.,
+            19. * tuck,
             Rot::z(-sign * (0.24 + k.ear_out)),
         )
     };
     let f = h.sub(
         at,
-        Rot::x(-k.ear_back)
+        Rot::x(-k.ear_back - if sign < 0. { k.ear_l } else { k.ear_r })
             .then(turn)
-            .then(Rot::y(sign * if bunny { 0.22 } else { 0.42 })),
+            .then(Rot::y(
+                sign * if bunny { 0.22 } else { 0.42 } * (1. - k.perk),
+            )),
     );
     let n = if bunny { 26 } else { 24 };
     for i in 0..=n {
@@ -801,7 +986,7 @@ fn ear(sc: &mut Scene, h: Frame3, sign: f32, bunny: bool, k: &Key) {
             f,
             V(0., len * t, bend - depth * 0.4),
             V(w, w.min(2.8), depth),
-            Mat::Ear,
+            Mat::Ear { left: sign < 0. },
             HEAD,
         );
         // Painted in unit coordinates, across, along and front to back.

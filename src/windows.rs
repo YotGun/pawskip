@@ -1,6 +1,9 @@
+mod access;
+mod news;
+mod volume;
 use crate::{
     app::*,
-    model::Pt,
+    model::{forget, Pt, HOTKEY, LEAVES, SYSTEM, TOYS},
     toys::Pose,
     ui::{H, W},
     watch,
@@ -9,7 +12,7 @@ use std::{
     cell::RefCell,
     io::{Read, Write},
     mem::size_of,
-    process::{Child, Command, Stdio},
+    os::windows::io::FromRawHandle,
     ptr::{null, null_mut},
     sync::atomic::{AtomicU32, Ordering::Relaxed},
     time::{Duration, Instant},
@@ -19,9 +22,16 @@ use windows_sys::{
     Win32::{
         Foundation::*,
         Graphics::{Dwm::*, Gdi::*},
+        Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT},
+        Security::SECURITY_ATTRIBUTES,
         System::{
-            LibraryLoader::GetModuleHandleW, Power::*, Registry::*,
-            SystemInformation::GetTickCount, Threading::*,
+            Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED},
+            LibraryLoader::{GetModuleFileNameW, GetModuleHandleW},
+            Pipes::CreatePipe,
+            Power::*,
+            Registry::*,
+            SystemInformation::GetTickCount,
+            Threading::*,
         },
         UI::{
             HiDpi::*,
@@ -34,6 +44,8 @@ use windows_sys::{
 
 const TRAY: u32 = WM_APP + 11;
 const SHOW: u32 = WM_APP + 12;
+/// Asks a running copy to end.
+const QUIT: u32 = WM_APP + 13;
 const CLASS: *const u16 = w!("PawskipSettings");
 fn cmd(kind: i32) -> i32 {
     paw_input(kind, 0., 0.)
@@ -201,86 +213,212 @@ unsafe fn cursor_image(kind: u8, dpi: u8, pose: Pose, push: (i8, i8)) -> HCURSOR
     cursor
 }
 
-unsafe fn centered_arrow() -> bool {
+/// Everything that tells two pointers apart: click point, mask and colors.
+type Picture = (u32, u32, Vec<u32>, Vec<u32>);
+unsafe fn picture(cursor: HCURSOR) -> Option<Picture> {
     let mut info = ICONINFO::default();
-    if GetIconInfo(LoadCursorW(null_mut(), IDC_ARROW), &mut info) == 0 {
-        return false;
+    if GetIconInfo(cursor, &mut info) == 0 {
+        return None;
     }
-    if !info.hbmColor.is_null() {
-        DeleteObject(info.hbmColor);
+    let read = |bmp: HBITMAP| {
+        let mut size = BITMAP::default();
+        if bmp.is_null()
+            || GetObjectW(bmp as _, size_of::<BITMAP>() as _, &mut size as *mut _ as _) == 0
+        {
+            return vec![];
+        }
+        let (w, h) = (size.bmWidth.clamp(1, 512), size.bmHeight.clamp(1, 1024));
+        let mut pixels = vec![0u32; (w * h) as usize];
+        let mut head = BITMAPINFO::default();
+        head.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as _;
+        head.bmiHeader.biWidth = w;
+        head.bmiHeader.biHeight = -h;
+        head.bmiHeader.biPlanes = 1;
+        head.bmiHeader.biBitCount = 32;
+        let dc = GetDC(null_mut());
+        GetDIBits(
+            dc,
+            bmp,
+            0,
+            h as _,
+            pixels.as_mut_ptr() as _,
+            &mut head,
+            DIB_RGB_COLORS,
+        );
+        ReleaseDC(null_mut(), dc);
+        pixels
+    };
+    let all = (
+        info.xHotspot,
+        info.yHotspot,
+        read(info.hbmMask),
+        read(info.hbmColor),
+    );
+    for bmp in [info.hbmMask, info.hbmColor] {
+        if !bmp.is_null() {
+            DeleteObject(bmp as _);
+        }
     }
-    if !info.hbmMask.is_null() {
-        DeleteObject(info.hbmMask);
-    }
-    // A compatibility layer can accept SetSystemCursor and leave the arrow
-    // untouched. Normal arrows have a hotspot at or very near the top left.
-    info.xHotspot >= 7 && info.yHotspot >= 7
+    Some(all)
 }
 
-unsafe fn restore(original: &mut HCURSOR) {
-    if !original.is_null() {
-        if SetSystemCursor(*original, OCR_NORMAL) == 0 {
-            SystemParametersInfoW(SPI_SETCURSORS, 0, null_mut(), 0);
-        }
-        *original = null_mut();
-    }
+/// Loads the pointers the user picked again. This is the only way back that is
+/// right for every size, every display and animated pointers, and it works no
+/// matter which process changed them.
+unsafe fn restore_pointers() {
+    SystemParametersInfoW(SPI_SETCURSORS, 0, null_mut(), 0);
 }
+
+/// Windows says yes to the new pointer and keeps the old one, as some
+/// compatibility layers do. Starting the helper again would not help.
+const REFUSED: i32 = 7;
 
 // The helper owns the temporary arrow. Its pipe closes even if the UI process
 // crashes, so normal exit and unexpected exit use the same restoration path.
+// If the helper itself is stopped, the UI process cleans up and starts it again.
 unsafe fn cursor_owner() {
     let mut pipe = std::io::stdin().lock();
     let mut request = Packet::default();
-    let mut shown = [5u8; 2];
-    let mut original: HCURSOR = null_mut();
+    let mut shown = [NONE; 2];
+    let mut before = None;
+    let mut refused = false;
     while pipe.read_exact(&mut request).is_ok() {
         let [kind, diameter, x, y, ref pose @ ..] = request;
         let mut look = [0; Pose::SIZE];
         look.copy_from_slice(pose);
-        if kind >= 5 {
-            shown = [5; 2];
-            restore(&mut original);
+        if kind == NONE {
+            if before.take().is_some() {
+                restore_pointers();
+            }
+            shown = [NONE; 2];
             continue;
         }
-        let first = original.is_null();
-        if first {
-            original = CopyIcon(LoadCursorW(null_mut(), IDC_ARROW));
-        }
-        if original.is_null() {
-            break;
+        if before.is_none() {
+            before = Some(picture(LoadCursorW(null_mut(), IDC_ARROW)));
         }
         let custom = cursor_image(
             kind,
-            diameter.clamp(24, 128),
+            diameter.clamp(24, LARGEST),
             Pose::unpack(look),
             (x as i8, y as i8),
         );
         if custom.is_null() || SetSystemCursor(custom, OCR_NORMAL) == 0 {
-            if first {
-                DestroyCursor(original);
-                original = null_mut();
-            }
+            refused = true;
             break;
         }
         // Checking once per toy is enough. Later pictures only animate it.
-        if shown != [kind, diameter] && (x, y) == (0, 0) {
-            if !centered_arrow() {
+        if shown == [NONE; 2] {
+            refused = before == Some(picture(LoadCursorW(null_mut(), IDC_ARROW)));
+            if refused {
                 break;
             }
-            shown = [kind, diameter];
         }
+        shown = [kind, diameter];
     }
-    restore(&mut original);
+    if before.is_some() {
+        restore_pointers();
+    }
+    if refused {
+        std::process::exit(REFUSED);
+    }
+}
+
+/// The usual arrow in place of a toy.
+const NONE: u8 = SYSTEM as u8;
+/// The largest pointer in pixels. Its size travels in one byte.
+const LARGEST: u8 = 240;
+/// The helper process and the pipe that tells it what to do.
+struct Helper {
+    process: HANDLE,
+    pipe: std::fs::File,
+}
+impl Helper {
+    /// Windows shows a busy pointer for five seconds when a program starts
+    /// another one, right where the toy should be. The standard library cannot
+    /// switch that off, so this starts the helper by hand.
+    unsafe fn start() -> Option<Self> {
+        let mut exe = [0u16; 1024];
+        let len = GetModuleFileNameW(null_mut(), exe.as_mut_ptr(), 1024) as usize;
+        if len == 0 || len >= exe.len() {
+            return None;
+        }
+        let mut line = vec![b'"' as u16];
+        line.extend(&exe[..len]);
+        line.extend("\" --cursor\0".encode_utf16());
+        let share = SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as _,
+            bInheritHandle: 1,
+            ..Default::default()
+        };
+        let (mut read, mut write) = (null_mut(), null_mut());
+        if CreatePipe(&mut read, &mut write, &share, 0) == 0 {
+            return None;
+        }
+        let pipe = std::fs::File::from_raw_handle(write as _);
+        // If the helper held this end as well, it would never see it close.
+        SetHandleInformation(write, HANDLE_FLAG_INHERIT, 0);
+        let info = STARTUPINFOW {
+            cb: size_of::<STARTUPINFOW>() as _,
+            dwFlags: STARTF_USESTDHANDLES | STARTF_FORCEOFFFEEDBACK,
+            hStdInput: read,
+            ..Default::default()
+        };
+        let mut child = PROCESS_INFORMATION::default();
+        let ok = CreateProcessW(
+            exe.as_ptr(),
+            line.as_mut_ptr(),
+            null(),
+            null(),
+            1,
+            0,
+            null(),
+            null(),
+            &info,
+            &mut child,
+        );
+        CloseHandle(read);
+        if ok == 0 {
+            return None;
+        }
+        CloseHandle(child.hThread);
+        Some(Self {
+            process: child.hProcess,
+            pipe,
+        })
+    }
+    /// The exit code, once it ended.
+    unsafe fn ended(&self) -> Option<i32> {
+        let mut code = 0;
+        (WaitForSingleObject(self.process, 0) != WAIT_TIMEOUT).then(|| {
+            GetExitCodeProcess(self.process, &mut code);
+            code as i32
+        })
+    }
+    /// Closes the pipe, which ends the helper after it brought the arrow back.
+    unsafe fn stop(self) -> bool {
+        let Self { process, pipe } = self;
+        drop(pipe);
+        let mut code = 1;
+        if WaitForSingleObject(process, 3000) == WAIT_OBJECT_0 {
+            GetExitCodeProcess(process, &mut code);
+        } else {
+            TerminateProcess(process, 1);
+        }
+        CloseHandle(process);
+        code == 0
+    }
 }
 
 /// Toy, size, distance from the click point and pose.
 type Packet = [u8; 4 + Pose::SIZE];
 struct CursorPipe {
-    worker: Option<Child>,
+    worker: Option<Helper>,
     last: Packet,
     sent: Instant,
     drawn: Option<(u8, u32, Pose)>,
     fallback: bool,
+    /// When the helper ended without being asked.
+    lost: Vec<Instant>,
     badge: HWND,
 }
 impl CursorPipe {
@@ -291,60 +429,73 @@ impl CursorPipe {
             sent: Instant::now(),
             drawn: None,
             fallback: false,
+            lost: vec![],
             badge: null_mut(),
         }
     }
-    fn update(&mut self, kind: u8, size: u8, pose: Pose, push: Pt) {
+    /// Something ended the helper, which leaves its toy in place of the arrow.
+    /// Bring the arrow back and start over, unless that keeps happening.
+    unsafe fn helper_lost(&mut self, refused: bool) {
+        if let Some(helper) = self.worker.take() {
+            helper.stop();
+        }
+        restore_pointers();
+        self.last = IDLE;
+        self.lost.retain(|t| t.elapsed() < Duration::from_secs(300));
+        self.lost.push(Instant::now());
+        self.fallback = refused || self.lost.len() > 5;
+    }
+    /// `calm` means that the pointer rests, so fewer pictures will do.
+    unsafe fn update(&mut self, kind: u8, size: u8, pose: Pose, push: Pt, calm: bool) {
         if self.fallback {
             return;
         }
-        if self
-            .worker
-            .as_mut()
-            .is_some_and(|w| !matches!(w.try_wait(), Ok(None)))
-        {
-            self.worker = None;
-            self.fallback = true;
-            return;
+        if let Some(code) = self.worker.as_ref().and_then(|w| w.ended()) {
+            self.helper_lost(code == REFUSED);
+            if self.fallback {
+                return;
+            }
         }
         let mut packet = IDLE;
-        if kind != 5 {
+        if kind != NONE {
             let far = |v: f32| (v * size as f32 / 32.).round() as i8 as u8;
             packet[..4].copy_from_slice(&[kind, size, far(push.0), far(push.1)]);
             packet[4..].copy_from_slice(&pose.pack());
         }
         // The system pointer changes at most thirty times a second. Its
-        // position still follows the mouse without any delay.
+        // position still follows the mouse without any delay. A toy at rest
+        // hardly moves, and every new picture makes all of Windows look up.
+        let gap = match (
+            calm,
+            kind == NONE || (push.0, push.1) != (0., 0.) || kind == 6,
+        ) {
+            (false, _) => 32,
+            (true, true) => 50,
+            (true, false) => 100,
+        };
         let same = self.last[..2] == packet[..2];
-        if self.last == packet || (same && self.sent.elapsed() < Duration::from_millis(32)) {
+        if self.last == packet || (same && self.sent.elapsed() < Duration::from_millis(gap)) {
             return;
         }
         self.sent = Instant::now();
         if self.worker.is_none() {
-            self.worker = std::env::current_exe().ok().and_then(|exe| {
-                Command::new(exe)
-                    .arg("--cursor")
-                    .stdin(Stdio::piped())
-                    .spawn()
-                    .ok()
-            });
+            self.worker = Helper::start();
         }
         if self
             .worker
             .as_mut()
-            .and_then(|child| child.stdin.as_mut())
-            .is_some_and(|pipe| pipe.write_all(&packet).is_ok())
+            .is_some_and(|helper| helper.pipe.write_all(&packet).is_ok())
         {
             self.last = packet;
         } else {
-            self.fallback = true;
+            self.helper_lost(false);
         }
     }
     unsafe fn show_badge(&mut self, m: POINT, scale: f32, kind: u8, pose: Pose, push: Pt) {
         if !self.fallback {
             return;
         }
-        if kind == 5 {
+        if kind == NONE {
             if !self.badge.is_null() && IsWindowVisible(self.badge) != 0 {
                 ShowWindow(self.badge, SW_HIDE);
             }
@@ -383,16 +534,20 @@ impl Drop for CursorPipe {
                 DestroyWindow(self.badge);
             }
         }
-        if let Some(mut child) = self.worker.take() {
-            drop(child.stdin.take());
-            let _ = child.wait();
+        if let Some(helper) = self.worker.take() {
+            // It restores the arrow on its way out, unless it is gone already.
+            unsafe {
+                if !helper.stop() {
+                    restore_pointers();
+                }
+            }
         }
     }
 }
 
 const IDLE: Packet = {
     let mut p = [0; 4 + Pose::SIZE];
-    p[0] = 5;
+    p[0] = NONE;
     p
 };
 
@@ -422,6 +577,25 @@ unsafe fn read_value(key: *const u16, kind: u32, into: &mut [u8]) -> Option<usiz
         &mut size,
     );
     (ok == ERROR_SUCCESS).then_some(size as usize)
+}
+unsafe fn number(key: *const u16, name: *const u16) -> Option<u32> {
+    let (mut value, mut size) = (0u32, 4u32);
+    let ok = RegGetValueW(
+        HKEY_CURRENT_USER,
+        key,
+        name,
+        RRF_RT_REG_DWORD,
+        null_mut(),
+        &mut value as *mut u32 as _,
+        &mut size,
+    );
+    (ok == ERROR_SUCCESS).then_some(value)
+}
+/// How much larger than usual the pointer is, as set in the accessibility
+/// settings. The usual size is 32.
+unsafe fn pointer_size() -> f32 {
+    let size = number(w!("Control Panel\\Cursors"), w!("CursorBaseSize"));
+    size.unwrap_or(32).clamp(32, 256) as f32 / 32.
 }
 unsafe fn starts_with_windows() -> bool {
     let mut approved = [0u8; 12];
@@ -488,6 +662,17 @@ unsafe fn close(hwnd: HWND, action: i32) {
         }
         3 => PostQuitMessage(0),
         4 | 5 => set_startup(action == 4),
+        6 => news::check(hwnd),
+        7 => {
+            ShellExecuteW(
+                hwnd,
+                w!("open"),
+                w!("https://github.com/YotGun/pawskip/releases/latest"),
+                null(),
+                null(),
+                SW_SHOWNORMAL,
+            );
+        }
         _ => {}
     }
 }
@@ -566,6 +751,38 @@ unsafe fn draw_panel(hwnd: HWND, force: bool) -> bool {
 unsafe extern "system" fn events(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
         SHOW => show(hwnd),
+        QUIT => PostQuitMessage(0),
+        volume::CHANGED => {
+            let way = volume::way(w, l);
+            if way > 0 {
+                paw_input(20, way as f32, 0.);
+                look(hwnd);
+            }
+        }
+        volume::MOVED => volume::listen(hwnd),
+        news::ARRIVED => {
+            let text = Box::from_raw(w as *mut Vec<u8>);
+            paw_news(text.as_ptr(), text.len() as u32);
+        }
+        access::PRESSED => {
+            close(hwnd, w as i32);
+            access::tell_change(hwnd);
+        }
+        WM_HOTKEY => {
+            cmd(8);
+            look(hwnd);
+        }
+        WM_GETOBJECT if l as i32 == OBJID_CLIENT => return access::object(w),
+        WM_SETFOCUS => access::tell_focus(hwnd),
+        WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => {
+            paw_input(29, access::wishes() as f32, 0.);
+            return DefWindowProcW(hwnd, msg, w, l);
+        }
+        WM_SETCURSOR if l as u32 & 0xffff == HTCLIENT => {
+            let id = if cmd(24) != 0 { IDC_HAND } else { IDC_ARROW };
+            SetCursor(LoadCursorW(null_mut(), id));
+            return 1;
+        }
         // Only seen while a menu or a drag has the message loop.
         WM_TIMER => look(hwnd),
         WM_SHOWWINDOW if w == 0 => {
@@ -597,6 +814,7 @@ unsafe extern "system" fn events(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
                 SetCapture(hwnd);
             } else if op == 2 {
                 ReleaseCapture();
+                access::tell_change(hwnd);
             }
         }
         WM_DPICHANGED => {
@@ -622,13 +840,21 @@ unsafe extern "system" fn events(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
                 } else {
                     3
                 });
+                access::tell_focus(hwnd);
             }
-            VK_SPACE | VK_RETURN => close(hwnd, cmd(5)),
+            VK_SPACE | VK_RETURN => {
+                close(hwnd, cmd(5));
+                access::tell_change(hwnd);
+            }
             VK_LEFT | VK_DOWN => {
                 cmd(6);
+                access::tell_focus(hwnd);
+                access::tell_change(hwnd);
             }
             VK_RIGHT | VK_UP => {
                 cmd(7);
+                access::tell_focus(hwnd);
+                access::tell_change(hwnd);
             }
             _ => {}
         },
@@ -664,9 +890,17 @@ unsafe fn report(raw: &RAWINPUT) {
         NUDGED.fetch_add(far(mouse.lLastX) + far(mouse.lLastY), Relaxed);
     }
     let wheel = mouse.Anonymous.Anonymous;
-    if wheel.usButtonFlags as u32 & RI_MOUSE_WHEEL != 0 {
-        // One notch is 120, which feels like 40 points.
-        paw_input(19, 0., wheel.usButtonData as i16 as f32 / 3.);
+    // One notch is 120, which feels like 40 points. To the right is positive
+    // here, and the page moves the other way.
+    let turn = wheel.usButtonData as i16 as f32 / 3.;
+    let (up, side) = (RI_MOUSE_WHEEL, RI_MOUSE_HWHEEL);
+    if wheel.usButtonFlags as u32 & (up | side) != 0 {
+        WHEELED.store(GetTickCount(), Relaxed);
+        if wheel.usButtonFlags as u32 & up != 0 {
+            paw_input(19, 0., turn);
+        } else {
+            paw_input(19, -turn, 0.);
+        }
     }
 }
 /// Takes all waiting reports in one go. A gaming mouse sends a thousand a
@@ -802,11 +1036,20 @@ struct Trail {
     checked: u32,
     plugged: u32,
     saver: u8,
+    /// How much larger than usual the pointer is.
+    large: f32,
+    /// Whether the front window covers this display, and when that was asked.
+    full: (bool, u32),
+    /// The shortcut belongs to this program, and when it was last refused.
+    hotkey: bool,
+    refused: u32,
 }
 /// The most looks a second, or zero for every refresh.
 static CAP: AtomicU32 = AtomicU32::new(0);
 /// How far the mouse itself moved since the pointer last did.
 static NUDGED: AtomicU32 = AtomicU32::new(0);
+/// When a wheel last turned.
+static WHEELED: AtomicU32 = AtomicU32::new(0);
 
 /// Everything one look needs. It lives here so that the pet also keeps going
 /// while a menu or a window drag runs its own message loop.
@@ -821,89 +1064,126 @@ unsafe fn look(main: HWND) {
         if let Ok(mut live) = live.try_borrow_mut() {
             if let Some(l) = live.as_mut() {
                 tick(main, l.pet, &mut l.pipe, &mut l.trail);
+                listen_for_shortcut(main, &mut l.trail);
             }
         }
     });
+    let mut length = 0;
+    let wave = paw_sound(&mut length);
+    if !wave.is_null() {
+        let how = SND_MEMORY | SND_ASYNC | SND_NODEFAULT;
+        PlaySoundW(wave as _, null_mut(), how);
+    }
+}
+/// Pauses from every program. Another one may own these keys already, and then
+/// they stay with it.
+unsafe fn listen_for_shortcut(main: HWND, trail: &mut Trail) {
+    let want = paw_input(31, HOTKEY as f32, 0.) != 0;
+    if want == trail.hotkey {
+        return;
+    }
+    if !want {
+        UnregisterHotKey(main, 1);
+        trail.hotkey = false;
+        return;
+    }
+    let now = GetTickCount();
+    if trail.refused != 0 && now.wrapping_sub(trail.refused) < 30_000 {
+        return;
+    }
+    let keys = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
+    trail.hotkey = RegisterHotKey(main, 1, keys, VK_F9 as u32) != 0;
+    trail.refused = now.max(1);
 }
 
 /// Some games keep the pointer on and give it an empty picture.
 unsafe fn blank(cursor: HCURSOR) -> bool {
-    let mut info = ICONINFO::default();
-    if GetIconInfo(cursor, &mut info) == 0 {
+    let Some((_, _, mask, color)) = picture(cursor) else {
         return false;
-    }
-    let read = |bmp: HBITMAP| {
-        let mut size = BITMAP::default();
-        if GetObjectW(bmp as _, size_of::<BITMAP>() as _, &mut size as *mut _ as _) == 0 {
-            return vec![];
-        }
-        let (w, h) = (size.bmWidth.clamp(1, 512), size.bmHeight.clamp(1, 1024));
-        let mut pixels = vec![0u32; (w * h) as usize];
-        let mut head = BITMAPINFO::default();
-        head.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as _;
-        head.bmiHeader.biWidth = w;
-        head.bmiHeader.biHeight = -h;
-        head.bmiHeader.biPlanes = 1;
-        head.bmiHeader.biBitCount = 32;
-        let dc = GetDC(null_mut());
-        GetDIBits(
-            dc,
-            bmp,
-            0,
-            h as _,
-            pixels.as_mut_ptr() as _,
-            &mut head,
-            DIB_RGB_COLORS,
-        );
-        ReleaseDC(null_mut(), dc);
-        pixels
     };
-    let mask = read(info.hbmMask);
     // The mask keeps the screen where it is white. Without a color picture its
     // lower half holds the ink.
-    let empty = if info.hbmColor.is_null() {
+    let empty = if color.is_empty() {
         let (keep, ink) = mask.split_at(mask.len() / 2);
         keep.iter().all(|p| p & 0xffffff != 0) && ink.iter().all(|p| p & 0xffffff == 0)
     } else {
-        read(info.hbmColor).iter().all(|p| *p == 0) && mask.iter().all(|p| p & 0xffffff != 0)
+        color.iter().all(|p| *p == 0) && mask.iter().all(|p| p & 0xffffff != 0)
     };
-    for bmp in [info.hbmMask, info.hbmColor] {
-        if !bmp.is_null() {
-            DeleteObject(bmp as _);
-        }
-    }
     empty && !mask.is_empty()
 }
 
-/// A window without a frame that covers the whole display, or a pointer that
-/// is fenced in. Nobody loses a pet over typing there.
-unsafe fn plays(screen: &RECT) -> bool {
+/// Whether the front window has no frame and covers the whole display.
+unsafe fn covers(front: HWND, screen: &RECT) -> bool {
+    let mut r = RECT::default();
+    if front.is_null() || GetWindowRect(front, &mut r) == 0 {
+        return false;
+    }
+    let framed = GetWindowLongW(front, GWL_STYLE) as u32 & WS_CAPTION == WS_CAPTION;
+    !framed
+        && !matches!(class(front).as_str(), "Progman" | "WorkerW")
+        && r.left <= screen.left
+        && r.top <= screen.top
+        && r.right >= screen.right
+        && r.bottom >= screen.bottom
+}
+unsafe fn class(window: HWND) -> String {
+    let mut name = [0u16; 64];
+    let len = GetClassNameW(window, name.as_mut_ptr(), 64).max(0) as usize;
+    String::from_utf16_lossy(&name[..len])
+}
+/// Browsers, editors and office programs, where people type in full screen.
+fn writes(class: &str) -> bool {
+    const KNOWN: [&str; 12] = [
+        "Chrome_WidgetWin_",
+        "MozillaWindowClass",
+        "ApplicationFrameWindow",
+        "CabinetWClass",
+        "Notepad",
+        "CASCADIA_HOSTING_WINDOW_CLASS",
+        "ConsoleWindowClass",
+        "OpusApp",
+        "XLMAIN",
+        "PPTFrameClass",
+        "SunAwtFrame",
+        "TscShellContainerClass",
+    ];
+    KNOWN.iter().any(|k| class.starts_with(k))
+}
+/// A full screen program that nobody writes in, or a pointer that is fenced
+/// in. Nobody loses a pet over typing there. The second answer is whether the
+/// arrow keys would walk there.
+unsafe fn plays(front: HWND, screen: &RECT) -> (bool, bool) {
     let mut fence = RECT::default();
     let (w, h) = (
         GetSystemMetrics(SM_CXVIRTUALSCREEN),
         GetSystemMetrics(SM_CYVIRTUALSCREEN),
     );
-    if GetClipCursor(&mut fence) != 0
-        && (fence.right - fence.left < w || fence.bottom - fence.top < h)
-    {
-        return true;
+    let fenced = GetClipCursor(&mut fence) != 0
+        && (fence.right - fence.left < w || fence.bottom - fence.top < h);
+    let mut game = covers(front, screen) && !writes(&class(front));
+    if game {
+        // A blinking text mark means writing, whatever the program is called.
+        let mut info = GUITHREADINFO {
+            cbSize: size_of::<GUITHREADINFO>() as _,
+            ..Default::default()
+        };
+        let thread = GetWindowThreadProcessId(front, null_mut());
+        game = GetGUIThreadInfo(thread, &mut info) == 0 || info.hwndCaret.is_null();
     }
-    let front = GetForegroundWindow();
-    let mut r = RECT::default();
-    if front.is_null() || GetWindowRect(front, &mut r) == 0 {
-        return false;
-    }
-    let mut name = [0u16; 16];
-    let len = GetClassNameW(front, name.as_mut_ptr(), 16).max(0) as usize;
-    let name = String::from_utf16_lossy(&name[..len]);
-    let framed = GetWindowLongW(front, GWL_STYLE) as u32 & WS_CAPTION == WS_CAPTION;
-    !framed
-        && name != "Progman"
-        && name != "WorkerW"
-        && r.left <= screen.left
-        && r.top <= screen.top
-        && r.right >= screen.right
-        && r.bottom >= screen.bottom
+    (fenced || game, game)
+}
+/// Walking keys stay down, letters do not. The scan codes are the places of
+/// WASD, which other keyboards label differently.
+unsafe fn walks(front: HWND, arrows: bool) -> bool {
+    let layout = GetKeyboardLayout(GetWindowThreadProcessId(front, null_mut()));
+    let down = |key: u32| key != 0 && GetAsyncKeyState(key as i32) < 0;
+    [0x11, 0x1e, 0x1f, 0x20]
+        .iter()
+        .any(|k| down(MapVirtualKeyExW(*k, MAPVK_VSC_TO_VK, layout)))
+        || arrows
+            && [VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN]
+                .iter()
+                .any(|k| down(*k as u32))
 }
 
 /// Menus, the taskbar and other windows that stay on top land above the pet
@@ -1029,6 +1309,7 @@ unsafe fn tick(main: HWND, pet: HWND, pipe: &mut CursorPipe, trail: &mut Trail) 
     if trail.plugged == 0 || now.wrapping_sub(trail.plugged) > 4000 {
         trail.plugged = now;
         trail.saver = power(trail.saver);
+        trail.large = pointer_size();
     }
     let moved = (m.x, m.y) != (trail.at.x, trail.at.y);
     let mon = MonitorFromPoint(m, MONITOR_DEFAULTTONEAREST);
@@ -1044,20 +1325,16 @@ unsafe fn tick(main: HWND, pet: HWND, pipe: &mut CursorPipe, trail: &mut Trail) 
     GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
     let scale = dx.max(48) as f32 / 96.;
     let pause = cmd(10) != 0;
-    let size = GetSystemMetricsForDpi(SM_CXCURSOR, dx).clamp(24, 128) as u8;
-    let kind = if pause { 5 } else { cmd(11) as u8 };
-    let (pose, push) = toy_pose();
-    // The toy rests while a game has the pointer.
-    if !trail.cleared || pause || over {
-        pipe.update(kind, size, pose, push);
-    }
+    let size = GetSystemMetricsForDpi(SM_CXCURSOR, dx) as f32 * trail.large;
+    let size = size.clamp(24., LARGEST as f32) as u8;
     let arrow = cursor.hCursor == LoadCursorW(null_mut(), IDC_ARROW);
     let text = cursor.hCursor == LoadCursorW(null_mut(), IDC_IBEAM);
+    let link = cursor.hCursor == LoadCursorW(null_mut(), IDC_HAND);
     // Links, resizing, moving, waiting and denied drops keep the exact system
     // pointer. Crosshairs and capture tools clear the pet instead.
     let known = text
+        || link
         || [
-            IDC_HAND,
             IDC_SIZENS,
             IDC_SIZEWE,
             IDC_SIZENWSE,
@@ -1088,12 +1365,7 @@ unsafe fn tick(main: HWND, pet: HWND, pipe: &mut CursorPipe, trail: &mut Trail) 
         buttons |= if state != 0 { bit } else { 0 };
         held |= state < 0;
     }
-    for key in [VK_VOLUME_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE] {
-        if GetAsyncKeyState(key as i32) != 0 {
-            cmd(20);
-        }
-    }
-    if moved || held {
+    if moved || buttons != 0 {
         trail.moved = now;
     }
     trail.at = m;
@@ -1104,6 +1376,16 @@ unsafe fn tick(main: HWND, pet: HWND, pipe: &mut CursorPipe, trail: &mut Trail) 
     if GetMonitorInfoW(mon, &mut info) == 0 {
         return;
     }
+    let front = GetForegroundWindow();
+    if now.wrapping_sub(trail.full.1) > 300 {
+        let leaves = paw_input(31, LEAVES as f32, 0.) != 0;
+        let own = front == main;
+        trail.full = (leaves && !own && covers(front, &info.rcMonitor), now);
+    }
+    // The upper edge of a taskbar at the bottom, for sitting on it.
+    let ledge = info.rcWork.bottom < info.rcMonitor.bottom;
+    let ledge = ledge as i32 * (info.rcWork.bottom - info.rcMonitor.top);
+    paw_input(30, 0., ledge as f32 / scale);
     let mut flags = 0;
     let mut set = |bit: u32, on: bool| flags |= if on { bit } else { 0 };
     set(watch::MOVED, moved);
@@ -1112,7 +1394,7 @@ unsafe fn tick(main: HWND, pet: HWND, pipe: &mut CursorPipe, trail: &mut Trail) 
     set(watch::KNOWN, known);
     set(watch::CROSS, cross);
     set(watch::BUSY, busy);
-    set(watch::AWAY, over || pause);
+    set(watch::AWAY, over || pause || trail.full.0);
     let mut visible = valid;
     if valid && !arrow && !known && !cross {
         if trail.odd.0 != cursor.hCursor as isize {
@@ -1125,19 +1407,25 @@ unsafe fn tick(main: HWND, pet: HWND, pipe: &mut CursorPipe, trail: &mut Trail) 
         trail.free = now;
         NUDGED.store(0, Relaxed);
     }
+    // The last input being newer than the mouse and its wheel means a key.
+    let mut last = LASTINPUTINFO {
+        cbSize: size_of::<LASTINPUTINFO>() as _,
+        dwTime: 0,
+    };
+    let known_input = GetLastInputInfo(&mut last) != 0;
+    let newer = |than: u32| last.dwTime.wrapping_sub(than) as i32 > 40;
+    let keyed = known_input
+        && newer(trail.moved)
+        && newer(WHEELED.load(Relaxed))
+        && now.wrapping_sub(last.dwTime) < 1000
+        && ![VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN]
+            .iter()
+            .any(|k| GetAsyncKeyState(*k as i32) < 0);
     if visible {
         trail.walking = now;
     } else {
-        // The last input being newer than the mouse means a key.
-        let mut last = LASTINPUTINFO {
-            cbSize: size_of::<LASTINPUTINFO>() as _,
-            dwTime: 0,
-        };
-        let keyed = GetLastInputInfo(&mut last) != 0
-            && last.dwTime.wrapping_sub(trail.moved) as i32 > 40
-            && now.wrapping_sub(last.dwTime) < 1000;
-        // Walking keys stay down, letters do not.
-        if !b"WASD".iter().any(|k| GetAsyncKeyState(*k as i32) < 0) {
+        let (game, full) = plays(front, &info.rcMonitor);
+        if !walks(front, full) {
             trail.walking = now;
         }
         let walking = now.wrapping_sub(trail.walking) > 600;
@@ -1145,13 +1433,19 @@ unsafe fn tick(main: HWND, pet: HWND, pipe: &mut CursorPipe, trail: &mut Trail) 
         // A mouse that moves without the pointer means that it is locked. A
         // desk that shakes a little does not.
         let locked = now.wrapping_sub(trail.free) > 100 && NUDGED.load(Relaxed) > 40;
-        set(watch::GAME, locked || walking || plays(&info.rcMonitor));
+        set(watch::GAME, locked || walking || game);
     }
     let answer = paw_watch(now, flags);
     let clear = answer & watch::CLEAR != 0;
-    let badge = if valid && arrow && !over { kind } else { 5 };
-    pipe.show_badge(m, scale, badge, pose, push);
     trail.cleared = answer & watch::SHOW == 0;
+    // Without the pet the arrow is a plain arrow again. That goes for the
+    // panel, a pause, games, full screen and pointers this does not know.
+    let kind = if trail.cleared { NONE } else { cmd(11) as u8 };
+    let (pose, push) = toy_pose();
+    let calm = now.wrapping_sub(trail.moved) > 300;
+    pipe.update(kind, size, pose, push, calm);
+    let badge = if valid && arrow { kind } else { NONE };
+    pipe.show_badge(m, scale * trail.large, badge, pose, push);
     if trail.cleared {
         if IsWindowVisible(pet) != 0 {
             ShowWindow(pet, SW_HIDE);
@@ -1167,7 +1461,7 @@ unsafe fn tick(main: HWND, pet: HWND, pipe: &mut CursorPipe, trail: &mut Trail) 
         (r.bottom - r.top) as f32 / scale,
         scale,
         buttons,
-        clear as i32 | (busy as i32) << 1,
+        clear as i32 | (busy as i32) << 1 | (link as i32) << 2 | (keyed as i32) << 3,
     );
     let at = POINT {
         x: r.left + (f.x * scale).round() as i32,
@@ -1193,6 +1487,53 @@ unsafe fn tick(main: HWND, pet: HWND, pipe: &mut CursorPipe, trail: &mut Trail) 
     }
 }
 
+/// Ends a running copy and removes everything it saved on this computer. The
+/// program itself is a single file, which the user deletes.
+unsafe fn uninstall(quiet: bool) {
+    let title = w!("Uninstall Pawskip");
+    let question = w!(
+        "This ends Pawskip, turns off its start with Windows and deletes its settings. Continue?"
+    );
+    if !quiet
+        && MessageBoxW(
+            null_mut(),
+            question,
+            title,
+            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
+        ) != IDYES
+    {
+        return;
+    }
+    let hwnd = FindWindowW(CLASS, null());
+    if !hwnd.is_null() {
+        let mut id = 0;
+        GetWindowThreadProcessId(hwnd, &mut id);
+        let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, id);
+        PostMessageW(hwnd, QUIT, 0, 0);
+        let gone = process.is_null() || WaitForSingleObject(process, 5000) == WAIT_OBJECT_0;
+        if !process.is_null() {
+            CloseHandle(process);
+        }
+        if !gone {
+            if !quiet {
+                let text = w!(
+                    "Pawskip is still running. Please quit it from the tray icon and try again."
+                );
+                MessageBoxW(null_mut(), text, title, MB_OK | MB_ICONWARNING);
+            }
+            std::process::exit(1);
+        }
+    }
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, NAME);
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, APPROVED, NAME);
+    forget();
+    restore_pointers();
+    if !quiet {
+        let text = w!("Pawskip is off and its settings are gone. You can now delete Pawskip.exe.");
+        MessageBoxW(null_mut(), text, title, MB_OK | MB_ICONINFORMATION);
+    }
+}
+
 unsafe fn start() {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     let arg = std::env::args().nth(1);
@@ -1200,10 +1541,19 @@ unsafe fn start() {
         cursor_owner();
         return;
     }
+    if arg.as_deref() == Some("--uninstall") {
+        uninstall(std::env::args().nth(2).as_deref() == Some("--quiet"));
+        return;
+    }
     let mutex = CreateMutexW(null(), 0, w!("Local\\Pawskip-0.1"));
     if GetLastError() == ERROR_ALREADY_EXISTS {
         let hwnd = FindWindowW(CLASS, null());
         if !hwnd.is_null() && arg.as_deref() != Some("--startup") {
+            // Only the program that was just started may bring a window to the
+            // front, so it hands that right to the running copy.
+            let mut id = 0;
+            GetWindowThreadProcessId(hwnd, &mut id);
+            AllowSetForegroundWindow(id);
             PostMessageW(hwnd, SHOW, 0, 0);
         }
         if !mutex.is_null() {
@@ -1211,6 +1561,8 @@ unsafe fn start() {
         }
         return;
     }
+    CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
+    paw_input(29, access::wishes() as f32, 0.);
     let (main, pet) = make_windows();
     if main.is_null() || pet.is_null() || !draw_panel(main, true) {
         std::process::exit(2);
@@ -1220,7 +1572,7 @@ unsafe fn start() {
         if !display(pet, POINT { x: 10, y: 10 }, f) {
             std::process::exit(3);
         }
-        for kind in 0..5 {
+        for kind in (0..TOYS.len() as u8).filter(|k| *k != NONE) {
             let c = cursor_image(kind, 32, Pose::default(), (3, -3));
             if c.is_null() {
                 std::process::exit(4);
@@ -1239,7 +1591,7 @@ unsafe fn start() {
         if pipe.badge.is_null() || IsWindowVisible(pipe.badge) == 0 {
             std::process::exit(5);
         }
-        pipe.show_badge(POINT::default(), 1., 5, Pose::default(), Pt::default());
+        pipe.show_badge(POINT::default(), 1., NONE, Pose::default(), Pt::default());
         if IsWindowVisible(pipe.badge) != 0 {
             std::process::exit(6);
         }
@@ -1249,6 +1601,8 @@ unsafe fn start() {
         CloseHandle(mutex);
         return;
     }
+    // If the last run and its helper were both stopped, the arrow is still a toy.
+    restore_pointers();
     let taskbar = RegisterWindowMessageW(w!("TaskbarCreated"));
     if !tray(main, NIM_ADD) {
         MessageBoxW(
@@ -1280,6 +1634,7 @@ unsafe fn start() {
         tray(main, NIM_DELETE);
         return;
     }
+    volume::listen(main);
     let (a, b) = (go as isize, beat as isize);
     std::thread::spawn(move || metronome(a, b));
     LIVE.set(Some(Live {
@@ -1356,9 +1711,13 @@ unsafe fn start() {
         }
     }
     drop(LIVE.take());
+    volume::stop();
+    UnregisterHotKey(main, 1);
+    PlaySoundW(null(), null_mut(), 0);
     tray(main, NIM_DELETE);
     DestroyWindow(pet);
     DestroyWindow(main);
+    CoUninitialize();
     CloseHandle(mutex);
 }
 pub fn run() {

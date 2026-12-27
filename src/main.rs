@@ -10,6 +10,7 @@ mod pet;
 #[cfg(test)]
 mod preview;
 mod rig;
+mod sound;
 mod toys;
 mod ui;
 mod watch;

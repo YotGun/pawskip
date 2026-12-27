@@ -1,1 +1,27 @@
-1 ICON "assets/Pawskip.ico"
+1 ICON "@ROOT@/assets/Pawskip.ico"
+1 24 "pawskip.manifest"
+1 VERSIONINFO
+FILEVERSION @COMMAS@,0
+PRODUCTVERSION @COMMAS@,0
+FILEOS 0x40004
+FILETYPE 0x1
+{
+    BLOCK "StringFileInfo"
+    {
+        BLOCK "040904b0"
+        {
+            VALUE "CompanyName", "YotGun"
+            VALUE "FileDescription", "Pawskip"
+            VALUE "FileVersion", "@VERSION@"
+            VALUE "InternalName", "pawskip"
+            VALUE "LegalCopyright", "Copyright 2026 YotGun"
+            VALUE "OriginalFilename", "Pawskip.exe"
+            VALUE "ProductName", "Pawskip"
+            VALUE "ProductVersion", "@VERSION@"
+        }
+    }
+    BLOCK "VarFileInfo"
+    {
+        VALUE "Translation", 0x409, 1200
+    }
+}

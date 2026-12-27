@@ -1,8 +1,9 @@
 use crate::{
     model::*,
     pet,
+    sound::{self, Sound},
     toys::{self, Motion, Pose},
-    ui::{self, Item, Ui},
+    ui::{self, Item, News, Ui, Wishes},
     watch::Watch,
 };
 use std::{cell::RefCell, ptr, time::Instant};
@@ -14,7 +15,9 @@ struct App {
     ui: Ui,
     chase: Chase,
     started: Instant,
-    pet_time: f32,
+    /// Seconds in full precision. Single precision would get choppy after a
+    /// day or so.
+    pet_time: f64,
     pet: Option<Pixmap>,
     nap: pet::Nap,
     toy: Option<((usize, u32, Pose), Pixmap)>,
@@ -28,9 +31,31 @@ struct App {
     /// The pointer and the pet have calmed down.
     easy: bool,
     /// When the pet was last drawn, not just moved.
-    drawn: f32,
+    drawn: f64,
     /// 1 on battery and 2 when the system saves energy.
     saver: u8,
+    wishes: Wishes,
+    ledge: Option<f32>,
+    /// A sound that waits to be played, and when the last ones were.
+    sound: Option<Sound>,
+    heard: (bool, bool, bool),
+    purred: f64,
+    rang: f64,
+}
+/// How the pet looked a moment ago, to notice what is new.
+fn cues(a: &crate::figure::Act) -> (bool, bool, bool) {
+    let hop = a.tap < 0.15 || a.startle < 0.15 || a.brake > 0.5 || a.tumble > 0.8;
+    (a.meow > 0.9, a.love > 0.6, hop)
+}
+/// The version in `"tag_name": "v1.2.3"`, or in plain digits.
+fn version(text: &str) -> Option<(u16, u16, u16)> {
+    let text = match text.find("\"tag_name\"") {
+        Some(at) => text[at + 10..].split('"').nth(1)?,
+        None => text,
+    };
+    let mut parts = text.trim_start_matches('v').split('.');
+    let mut next = || parts.next()?.parse().ok();
+    Some((next()?, next()?, next()?))
 }
 impl App {
     fn new(settings: Settings) -> Self {
@@ -41,6 +66,12 @@ impl App {
             chase: Chase::default(),
             started: Instant::now(),
             pet_time: -1.,
+            wishes: Wishes::default(),
+            ledge: None,
+            sound: None,
+            heard: (false, false, false),
+            purred: -9.,
+            rang: -9.,
             pet: None,
             nap: None,
             toy: None,
@@ -56,8 +87,12 @@ impl App {
             saver: 0,
         }
     }
-    fn now(&self) -> f32 {
-        self.started.elapsed().as_secs_f32()
+    fn now(&self) -> f64 {
+        self.started.elapsed().as_secs_f64()
+    }
+    fn tell(&mut self, news: News) {
+        self.ui.news = news;
+        self.ui.dirty = true;
     }
     fn activate(&mut self, item: Item, keyboard: bool) -> i32 {
         match item {
@@ -67,7 +102,22 @@ impl App {
                 self.paused = !self.paused;
                 self.chase = Chase::default();
             }
-            Item::Collar => self.settings.collar = !self.settings.collar,
+            Item::Page(i) => {
+                self.ui.tab = i;
+            }
+            Item::Collar(i) => self.settings.collar = i,
+            Item::Habit(i) => self.settings.on[i] = !self.settings.on[i],
+            Item::Theme(i) => self.settings.theme = i,
+            Item::Update => {
+                return match self.ui.news {
+                    News::Asking => 0,
+                    News::Newer(..) => 7,
+                    _ => {
+                        self.tell(News::Asking);
+                        6
+                    }
+                }
+            }
             Item::Pet(i) => self.settings.pet = i,
             Item::Hat(i) => self.settings.hat = i,
             Item::Toy(i) => self.settings.toy = i,
@@ -101,7 +151,7 @@ impl App {
         let mut action = 0;
         match kind {
             0..=2 => {
-                let hover = ui::hit(m, !self.settings.asked);
+                let hover = ui::hit(m, self.ui.tab, !self.settings.asked);
                 self.ui.dirty |= self.ui.hover != hover;
                 self.ui.hover = hover;
                 // Any movement over the panel wakes its playground.
@@ -129,10 +179,18 @@ impl App {
             6 | 7 => {
                 let d = if kind == 6 { -1 } else { 1 };
                 let shift = |i: usize, n: usize| (i as i32 + d).rem_euclid(n as i32) as usize;
+                // Some groups are not shown in the order of their numbers.
+                let along = |i: usize, order: &[usize]| {
+                    let at = order.iter().position(|v| *v == i).unwrap_or(0);
+                    order[shift(at, order.len())]
+                };
                 self.ui.focus = match self.ui.focus {
-                    Item::Pet(i) => Item::Pet(shift(i, PETS.len())),
+                    Item::Pet(i) => Item::Pet(along(i, &PET_ORDER)),
                     Item::Hat(i) => Item::Hat(shift(i, HATS.len())),
-                    Item::Toy(i) => Item::Toy(shift(i, TOYS.len())),
+                    Item::Collar(i) => Item::Collar(shift(i, COLLARS.len())),
+                    Item::Page(i) => Item::Page(shift(i, ui::PAGES.len())),
+                    Item::Theme(i) => Item::Theme(shift(i, THEMES.len())),
+                    Item::Toy(i) => Item::Toy(along(i, &TOY_ORDER)),
                     Item::Closing(i) => Item::Closing(shift(i, CLOSING.len())),
                     Item::Moves(i) => Item::Moves(shift(i, MOVES.len())),
                     Item::Size => {
@@ -145,7 +203,14 @@ impl App {
                 };
                 if matches!(
                     self.ui.focus,
-                    Item::Pet(_) | Item::Hat(_) | Item::Toy(_) | Item::Closing(_) | Item::Moves(_)
+                    Item::Pet(_)
+                        | Item::Hat(_)
+                        | Item::Collar(_)
+                        | Item::Page(_)
+                        | Item::Theme(_)
+                        | Item::Toy(_)
+                        | Item::Closing(_)
+                        | Item::Moves(_)
                 ) {
                     self.activate(self.ui.focus, true);
                 }
@@ -163,9 +228,10 @@ impl App {
             13 => {
                 // Closing the panel releases its full resolution buffers while
                 // the small desktop overlay keeps running.
-                let startup = self.ui.startup;
-                self.ui = Ui::default();
-                self.ui.startup = startup;
+                let old = std::mem::take(&mut self.ui);
+                self.ui.startup = old.startup;
+                self.ui.news = old.news;
+                self.ui.wishes = self.wishes;
             }
             14 => return (self.chase.squash() * 100.).round() as i32,
             // One is asleep and two is so deep that nothing moves.
@@ -180,8 +246,8 @@ impl App {
                 self.ui.dirty |= self.ui.startup != (m.0 > 0.);
                 self.ui.startup = m.0 > 0.;
             }
-            19 => self.chase.scroll(m.1),
-            20 => self.chase.meow(),
+            19 => self.chase.scroll(m.0, m.1),
+            20 => self.chase.meow(m.0 as i32),
             21 => return self.ui.asleep() as i32 + self.ui.deep() as i32,
             22 => self.saver = m.0 as u8,
             // The most frames per second worth drawing now. Zero means every
@@ -194,6 +260,43 @@ impl App {
                     _ => 30,
                 }
             }
+            // The pointer is over something in the panel that can be pressed.
+            24 => return self.ui.over_button() as i32,
+            // A screen reader presses, moves or changes one of `paw_part`.
+            25..=27 => {
+                let Some(part) = self.parts().into_iter().nth(m.0 as usize) else {
+                    return 0;
+                };
+                self.ui.focus = part.item;
+                self.ui.dirty = true;
+                match kind {
+                    25 => action = self.activate(part.item, true),
+                    26 => return self.input(if m.1 < 0. { 6 } else { 7 }, Pt::default()),
+                    _ => {}
+                }
+            }
+            // The part that has the keyboard, or -1.
+            28 => {
+                let at = self
+                    .parts()
+                    .iter()
+                    .position(|p| p.item == self.ui.focus && p.item != Item::Blank);
+                return at.map_or(-1, |v| v as i32);
+            }
+            // Wishes of the system. 1 is less motion, 2 is dark, 4 is contrast.
+            29 => {
+                let bits = m.0 as u8;
+                self.wishes = Wishes {
+                    still: bits & 1 != 0,
+                    dark: bits & 2 != 0,
+                    contrast: bits & 4 != 0,
+                };
+                self.ui.dirty |= self.ui.wishes != self.wishes;
+                self.ui.wishes = self.wishes;
+            }
+            30 => self.ledge = (m.1 > 0.).then_some(m.1),
+            31 => return self.settings.on.get(m.0 as usize).is_some_and(|v| *v) as i32,
+            32 => self.tell(News::Failed),
             _ => {}
         }
         if prev != self.settings {
@@ -205,10 +308,38 @@ impl App {
         }
         action
     }
+    fn parts(&self) -> Vec<ui::Part> {
+        ui::parts(&self.ui, self.settings, self.paused)
+    }
+    /// Picks a sound for what just began.
+    fn listen(&mut self, now: f64) {
+        // Volume changes arrive between two frames, so the last frame counts.
+        let is = cues(&self.chase.act);
+        let was = std::mem::replace(&mut self.heard, is);
+        if !self.settings.on[SOUNDS] {
+            return;
+        }
+        if is.0 && !was.0 {
+            self.sound = match (self.chase.act.say, bunny(self.settings.pet)) {
+                (Say::Hush, _) => None,
+                (_, true) => Some(Sound::Squeak),
+                (Say::Meow, _) => Some(Sound::Meow),
+                (Say::Small, _) => Some(Sound::Mew),
+                _ => Some(Sound::Chirp),
+            };
+        } else if is.1 && now - self.purred > 1.6 && !bunny(self.settings.pet) {
+            self.purred = now;
+            self.sound = Some(Sound::Purr);
+        } else if is.2 && !was.2 && matches!(self.settings.collar, 1..=3) && now - self.rang > 0.35
+        {
+            self.rang = now;
+            self.sound = Some(Sound::Bell);
+        }
+    }
     fn companion(&mut self, mouse: Pt, screen: Pt, scale: f32, buttons: u8, look: i32) -> Frame {
         let (down, precision) = (buttons != 0, look & 1 != 0);
         let now = self.now();
-        let dt = now - self.pet_time;
+        let dt = (now - self.pet_time).min(1.) as f32;
         let crossed = self.chase.crossing();
         if self.screen.0 != screen.0 || self.screen.1 != screen.1 || self.prev_scale != scale {
             self.screen = screen;
@@ -222,6 +353,8 @@ impl App {
         let still = self.last_mouse == Some((mouse.0, mouse.1));
         let pace = match still && !down {
             true if self.chase.asleep() => 0.03,
+            // Typing goes on for hours, so its company has to be cheap.
+            true if self.chase.calm() && look & 8 != 0 => 0.03,
             true if self.chase.calm() => 0.0125,
             _ => 0.003,
         };
@@ -236,11 +369,18 @@ impl App {
         let changed = std::mem::take(&mut self.redraw_pet);
         let sz = self.settings.size as f32;
         self.chase.top = self.settings.top();
-        self.chase.toy = self.settings.toy != 5;
+        self.chase.toy = self.settings.toy != SYSTEM;
+        self.chase.pet = self.settings.pet;
+        self.chase.rules = Rules::new(self.settings, self.wishes.still);
         self.chase.buttons = buttons;
         self.chase.load = look & 2 != 0;
+        self.chase.link = look & 4 != 0;
+        self.chase.typing = look & 8 != 0;
+        self.chase.ledge = self.ledge;
+
         let push = self.chase.push();
         self.chase.step(dt, mouse, screen, sz, down, precision);
+        self.listen(now);
         let shift = if crossed { Pt::default() } else { mouse - from };
         let shift = shift + (self.chase.push() - push);
         self.easy = same && self.chase.calm();
@@ -248,7 +388,7 @@ impl App {
             self.settings.toy,
             dt.clamp(0.001, 0.1),
             shift,
-            !self.chase.asleep(),
+            self.chase.act.doze < 0.4,
         );
         let unit = sz * scale / 100.;
         // Whole pixel steps keep the drawing crisp while it glides.
@@ -321,6 +461,88 @@ pub extern "C" fn paw_input(kind: i32, x: f32, y: f32) -> i32 {
 pub extern "C" fn paw_watch(now: u32, flags: u32) -> u32 {
     APP.with_borrow_mut(|a| a.watch.look(now, flags))
 }
+/// One control of the panel, for screen readers. The text is not terminated.
+#[repr(C)]
+pub struct Part {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub role: i32,
+    pub on: i32,
+    pub value: i32,
+    pub label: *const u8,
+    pub length: u32,
+}
+/// Valid until the next call. The width is zero past the last control.
+#[no_mangle]
+pub extern "C" fn paw_part(index: u32) -> Part {
+    thread_local! {static LABEL: RefCell<String> = const { RefCell::new(String::new()) };}
+    let part = APP.with_borrow(|a| {
+        let size = a.settings.size as i32;
+        a.parts().into_iter().nth(index as usize).map(|p| (p, size))
+    });
+    LABEL.with_borrow_mut(|label| {
+        let (at, role, on, value) = match part {
+            Some((p, size)) => {
+                *label = p.label;
+                (p.at, p.role as i32, p.on as i32, size)
+            }
+            None => {
+                label.clear();
+                ((0., 0., 0., 0.), 0, 0, 0)
+            }
+        };
+        Part {
+            x: at.0,
+            y: at.1,
+            w: at.2,
+            h: at.3,
+            role,
+            on,
+            value,
+            label: label.as_ptr(),
+            length: label.len() as u32,
+        }
+    })
+}
+/// The answer of GitHub about the latest release.
+/// # Safety
+/// `text` has to point to `length` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn paw_news(text: *const u8, length: u32) {
+    let text = if text.is_null() {
+        &[]
+    } else {
+        std::slice::from_raw_parts(text, length as usize)
+    };
+    let latest = version(&String::from_utf8_lossy(text));
+    let own = version(env!("CARGO_PKG_VERSION"));
+    APP.with_borrow_mut(|a| {
+        a.tell(match latest {
+            None => News::Failed,
+            Some(v) if Some(v) > own => News::Newer(v.0, v.1, v.2),
+            _ => News::Current,
+        })
+    })
+}
+/// The wave file of a sound that should start now. Empty most of the time.
+/// It stays in memory, because the system plays it in the background.
+#[no_mangle]
+pub extern "C" fn paw_sound(length: &mut u32) -> *const u8 {
+    thread_local! {static WAVES: RefCell<[Vec<u8>; sound::ALL.len()]> = RefCell::default();}
+    let Some(kind) = APP.with_borrow_mut(|a| a.sound.take()) else {
+        return ptr::null();
+    };
+    WAVES.with_borrow_mut(|all| {
+        let wave = &mut all[kind as usize];
+        if wave.is_empty() {
+            *wave = sound::wave(kind);
+        }
+        *length = wave.len() as u32;
+        wave.as_ptr()
+    })
+}
 /// The panel without its playground. Empty unless something changed.
 #[cfg(not(windows))]
 #[no_mangle]
@@ -373,8 +595,9 @@ pub fn panel_page(scale: f32, force: bool) -> Option<(Frame, [i32; 4])> {
         Some((Frame::from(page, Pt::default()), area))
     })
 }
-/// `buttons` has a bit for the left, right and middle one. `look` is 1 where
-/// the pet must keep clear of the pointer and 2 while the system is busy.
+/// `buttons` has a bit for the left, right and middle one. `look` adds up 1
+/// where the pet must keep clear of the pointer, 2 while the system is busy, 4
+/// over a link and 8 while someone types.
 #[no_mangle]
 pub extern "C" fn paw_pet(
     x: f32,
@@ -441,11 +664,11 @@ mod tests {
         for i in 0..HATS.len() {
             a.activate(Item::Hat(i), false);
             assert_eq!(a.settings.hat, i);
-            assert!(a.settings.collar);
+            assert_eq!(a.settings.collar, 1);
         }
-        a.activate(Item::Collar, false);
+        a.activate(Item::Collar(0), false);
         a.activate(Item::Hat(0), false);
-        assert!(!a.settings.collar);
+        assert_eq!(a.settings.collar, 0);
         assert_eq!(a.settings.hat, 0);
     }
     #[test]
@@ -494,8 +717,69 @@ mod tests {
     }
 
     #[test]
+    fn updates_are_compared_by_number() {
+        let own = version(env!("CARGO_PKG_VERSION")).unwrap();
+        let json = |v: &str| format!("{{\"url\":\"x\",\"tag_name\": \"{v}\",\"name\":\"y\"}}");
+        assert_eq!(version(&json("v0.10.2")), Some((0, 10, 2)));
+        assert!(version(&json("v0.10.2")) > Some((0, 9, 9)));
+        assert_eq!(version(&json("nightly")), None);
+        let ask = |text: String| {
+            unsafe { paw_news(text.as_ptr(), text.len() as u32) };
+            APP.with_borrow(|a| a.ui.news)
+        };
+        assert_eq!(
+            ask(json(&format!("v{}.{}.{}", own.0, own.1, own.2))),
+            News::Current
+        );
+        assert_eq!(ask(json("v99.0.1")), News::Newer(99, 0, 1));
+        assert_eq!(ask("{\"message\":\"rate limit\"}".into()), News::Failed);
+        assert_eq!(ask(String::new()), News::Failed);
+    }
+    #[test]
+    fn screen_readers_can_use_everything() {
+        let mut a = App::new(Settings {
+            asked: true,
+            ..Settings::default()
+        });
+        let find = |a: &App, name: &str| {
+            let at = a.parts().iter().position(|p| p.label.contains(name));
+            Pt(at.unwrap() as f32, 0.)
+        };
+        let at = find(&a, "Headwear, Wizard");
+        a.input(25, at);
+        assert_eq!(
+            (a.settings.hat, a.input(28, Pt::default())),
+            (9, at.0 as i32)
+        );
+        let at = find(&a, "Pet size");
+        a.input(26, Pt(at.0, -1.));
+        assert_eq!(a.settings.size, 70);
+        a.input(25, find(&a, "Page, Habits"));
+        a.input(25, find(&a, "Dizzy"));
+        assert!(!a.settings.on[DIZZY]);
+        a.input(25, find(&a, "Page, App"));
+        assert_eq!(a.input(25, find(&a, "Check for updates")), 6);
+        assert_eq!(a.input(25, find(&a, "Close")), 2);
+        assert_eq!(a.input(25, Pt(99., 0.)), 0);
+    }
+    #[test]
+    fn it_only_makes_sounds_when_told() {
+        for on in [false, true] {
+            let mut s = Settings::default();
+            s.on[SOUNDS] = on;
+            let mut a = App::new(s);
+            a.started = Instant::now() - std::time::Duration::from_secs(5);
+            a.companion(Pt(300., 300.), Pt(900., 700.), 1., 0, 0);
+            a.input(20, Pt(1., 0.));
+            a.pet_time -= 0.1;
+            a.companion(Pt(301., 300.), Pt(900., 700.), 1., 0, 0);
+            assert_eq!(a.sound, on.then_some(Sound::Meow));
+        }
+    }
+
+    #[test]
     fn pointer_frames_have_a_visible_hotspot() {
-        for n in 0..5 {
+        for n in (0..TOYS.len()).filter(|n| *n != SYSTEM) {
             let f = toy_page(2., n, Pose::default());
             let pix = f.data();
             assert!(pix[(32 * 64 + 32) * 4 + 3] > 200);

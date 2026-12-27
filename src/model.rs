@@ -9,8 +9,21 @@ use std::{
     path::PathBuf,
 };
 
-pub const PETS: [&str; 4] = ["Tabby", "Ginger", "Tuxedo", "Bunny"];
-pub const HATS: [&str; 8] = [
+pub const PETS: [&str; 8] = [
+    "Tabby",
+    "Ginger",
+    "Tuxedo",
+    "Bunny",
+    "Calico",
+    "Siamese",
+    "Smoky",
+    "Snow bunny",
+];
+/// Whether that companion is a rabbit.
+pub fn bunny(pet: usize) -> bool {
+    matches!(pet, 3 | 7)
+}
+pub const HATS: [&str; 12] = [
     "None",
     "Bunny hood",
     "Strawberry",
@@ -19,8 +32,34 @@ pub const HATS: [&str; 8] = [
     "Sprout",
     "Crown",
     "Party hat",
+    "Beanie",
+    "Wizard",
+    "Daisies",
+    "Santa",
 ];
-pub const TOYS: [&str; 6] = ["Ball", "Yarn", "Mouse", "Fish", "Feather", "System"];
+pub const COLLARS: [&str; 6] = [
+    "None",
+    "Red bowtie",
+    "Blue bowtie",
+    "Bell band",
+    "Bandana",
+    "Pearls",
+];
+pub const TOYS: [&str; 8] = [
+    "Ball",
+    "Yarn",
+    "Mouse",
+    "Fish",
+    "Feather",
+    "System",
+    "Butterfly",
+    "Laser dot",
+];
+/// The usual arrow instead of a toy.
+pub const SYSTEM: usize = 5;
+/// The panel groups things by kind. Saved files keep the older numbers.
+pub const PET_ORDER: [usize; 8] = [0, 1, 2, 4, 5, 6, 3, 7];
+pub const TOY_ORDER: [usize; 8] = [0, 1, 2, 3, 4, 6, 7, 5];
 /// How the pet moves.
 pub const MOVES: [&str; 2] = ["Follow", "Chase"];
 /// What the X on the panel does.
@@ -32,13 +71,46 @@ pub const CLOSING: [&str; 2] = [
     },
     "Quit",
 ];
+pub const THEMES: [&str; 3] = ["Auto", "Light", "Dark"];
+
+/// Switches on the second page of the panel.
+pub const TRICKS: usize = 0;
+pub const DIZZY: usize = 1;
+pub const ROLLS: usize = 2;
+pub const TALKS: usize = 3;
+pub const TYPES: usize = 4;
+pub const SOUNDS: usize = 5;
+pub const LEAVES: usize = 6;
+/// This one is on the last page.
+pub const HOTKEY: usize = 7;
+pub const HABITS: [(&str, &str); 8] = [
+    ("Idle tricks", "Plays, stretches and washes while you rest"),
+    ("Dizzy spells", "Falls over when you shake the pointer hard"),
+    ("Scroll rolls", "Curls up and rolls while a page moves"),
+    ("Chatty", "Says something when the volume changes"),
+    ("Typing buddy", "Sits up and watches while you type"),
+    ("Sounds", "Soft meows, purrs and a little bell"),
+    (
+        "Hide in full screen",
+        "Leaves while an app fills the display",
+    ),
+    (
+        "Pause shortcut",
+        if cfg!(windows) {
+            "Ctrl + Alt + F9 works in every program"
+        } else {
+            "Control + Option + P works in every app"
+        },
+    ),
+];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
     pub pet: usize,
     pub hat: usize,
     pub toy: usize,
-    pub collar: bool,
+    /// Zero is none and one is the red bowtie.
+    pub collar: usize,
     pub size: u8,
     /// The X quits instead of hiding the panel.
     pub quit: bool,
@@ -46,6 +118,10 @@ pub struct Settings {
     pub chase: bool,
     /// The question about starting with the computer was answered.
     pub asked: bool,
+    /// One switch for each entry of `HABITS`.
+    pub on: [bool; HABITS.len()],
+    /// An index into `THEMES`.
+    pub theme: usize,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -53,11 +129,13 @@ impl Default for Settings {
             pet: 0,
             hat: 0,
             toy: 0,
-            collar: true,
+            collar: 1,
             size: 72,
             quit: false,
             chase: true,
             asked: false,
+            on: std::array::from_fn(|i| !matches!(i, SOUNDS | LEAVES)),
+            theme: 0,
         }
     }
 }
@@ -68,6 +146,14 @@ fn location() -> Option<PathBuf> {
     #[cfg(not(windows))]
     let root = PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support");
     Some(root.join("Pawskip").join("preferences"))
+}
+/// Deletes the settings for good. The folder stays if anything else is in it.
+#[cfg(windows)]
+pub fn forget() {
+    if let Some(file) = location() {
+        let _ = std::fs::remove_file(&file);
+        let _ = file.parent().map(std::fs::remove_dir);
+    }
 }
 impl Settings {
     pub const MIN: u8 = 44;
@@ -82,19 +168,23 @@ impl Settings {
         let mut values = s.split_whitespace().map(str::parse::<usize>);
         let mut next = || values.next()?.ok();
         let (pet, hat, toy, collar, size) = (next()?, next()?, next()?, next()?, next()?);
-        if pet >= PETS.len() || hat >= HATS.len() || toy >= TOYS.len() || collar > 1 {
+        if pet >= PETS.len() || hat >= HATS.len() || toy >= TOYS.len() || collar >= COLLARS.len() {
             return None;
         }
         Some(Self {
             pet,
             hat,
             toy,
-            collar: collar == 1,
+            collar,
             size: size.clamp(Self::MIN as _, Self::MAX as _) as u8,
             // Missing from files saved by earlier versions.
             quit: next() == Some(1),
             chase: next().is_none_or(|v| v < Self::FOLLOW),
             asked: next() == Some(1),
+            on: next().map_or(Self::default().on, |v| {
+                std::array::from_fn(|i| v >> i & 1 == 1)
+            }),
+            theme: next().filter(|v| *v < THEMES.len()).unwrap_or(0),
         })
     }
     pub fn load() -> Self {
@@ -104,19 +194,25 @@ impl Settings {
             .unwrap_or_default()
     }
     pub fn save(self) {
+        // Tests must not touch the pet of whoever runs them.
+        if cfg!(test) {
+            return;
+        }
         if let Some(p) = location() {
             let _ = fs::create_dir_all(p.parent().unwrap());
             let tmp = p.with_extension("tmp");
             let data = format!(
-                "{} {} {} {} {} {} {} {}\n",
+                "{} {} {} {} {} {} {} {} {} {}\n",
                 self.pet,
                 self.hat,
                 self.toy,
-                self.collar as u8,
+                self.collar,
                 self.size,
                 self.quit as u8,
                 if self.chase { 5 } else { Self::FOLLOW },
-                self.asked as u8
+                self.asked as u8,
+                (0..self.on.len()).fold(0, |v, i| v | (self.on[i] as usize) << i),
+                self.theme
             );
             if fs::write(&tmp, data).is_ok() {
                 let _ = fs::rename(tmp, p);
@@ -159,6 +255,40 @@ pub fn smooth(t: f32) -> f32 {
     x * x * (3. - 2. * x)
 }
 
+/// What the pet is allowed to do besides following.
+#[derive(Clone, Copy, Debug)]
+pub struct Rules {
+    pub tricks: bool,
+    pub dizzy: bool,
+    pub rolls: bool,
+    pub talks: bool,
+    pub types: bool,
+    /// The system asks for less motion.
+    pub still: bool,
+}
+impl Rules {
+    pub fn new(s: Settings, still: bool) -> Self {
+        Self {
+            tricks: s.on[TRICKS] && !still,
+            dizzy: s.on[DIZZY] && !still,
+            rolls: s.on[ROLLS] && !still,
+            talks: s.on[TALKS],
+            types: s.on[TYPES],
+            still,
+        }
+    }
+}
+/// What the pet has to say about the volume.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Say {
+    #[default]
+    Meow,
+    Chirp,
+    Small,
+    Note,
+    Hush,
+}
+
 /// Follows the pointer like a toy on a string and picks what to do next.
 /// Positions are display points with y going down. `pos` is under the feet.
 pub struct Chase {
@@ -191,8 +321,14 @@ pub struct Chase {
     dragging: bool,
     peak: f32,
     purr: f32,
+    /// The turn that is still owed to the page, in radians.
     scroll: f32,
+    /// Seconds since the page last moved.
     rolled: f32,
+    /// Points scrolled lately, so that a resting finger rolls nothing.
+    nudge: f32,
+    /// Which way the ball turns.
+    way: f32,
     /// Speed limit while a following pet catches up after a stop.
     rush: f32,
     galloping: bool,
@@ -203,7 +339,25 @@ pub struct Chase {
     skid: f32,
     /// Seconds asleep.
     nap: f32,
+    pub rules: Rules,
+    pub pet: usize,
+    /// Someone is typing.
+    pub typing: bool,
+    /// Seconds of steady typing.
+    typed: f32,
+    /// The pointer is over a link.
+    pub link: bool,
+    /// Height of the upper edge of a taskbar or Dock to sit on.
+    pub ledge: Option<f32>,
+    /// Seconds left of rolling sideways.
+    sideways: f32,
+    last_vel: Pt,
+    last_yaw: f32,
+    wobble: (f32, f32, f32),
+    words: usize,
 }
+/// Clicks this close together go to alternating paws.
+const COMBO: f32 = 0.5;
 /// After this long asleep the pet lies perfectly still, so nothing is drawn.
 const DEEP: f32 = 40.;
 /// First speed of a following pet that has to get up.
@@ -219,13 +373,26 @@ const GAMES: [Antic; 6] = [
     Antic::Push,
     Antic::Stretch,
 ];
-const HABITS: [Antic; 3] = [Antic::Wash, Antic::Scratch, Antic::Stretch];
+/// Everyone has their own favorites.
+fn games(pet: usize) -> [Antic; 6] {
+    use Antic::*;
+    match pet {
+        // Ginger takes it easy.
+        1 => [Push, Stretch, Wash, Push, Stretch, Scratch],
+        // Tuxedo and Siamese are hunters.
+        2 | 5 => [Pounce, Wash, Push, Pounce, Scratch, Stretch],
+        3 | 7 => [Push, Wash, Stretch, Pounce, Scratch, Push],
+        _ => GAMES,
+    }
+}
+const QUIET: [Antic; 3] = [Antic::Wash, Antic::Scratch, Antic::Stretch];
 impl Default for Chase {
     fn default() -> Self {
         Self {
             pos: Pt::default(),
             act: Act {
                 tap: 9.,
+                past: 9.,
                 startle: 9.,
                 yaw: 0.45,
                 ..Act::default()
@@ -255,12 +422,25 @@ impl Default for Chase {
             purr: 0.,
             scroll: 0.,
             rolled: 9.,
+            nudge: 0.,
+            way: 1.,
             rush: RUSH,
             galloping: false,
             pace: 0.,
             sprint: 0.,
             skid: 0.,
             nap: 0.,
+            rules: Rules::new(Settings::default(), false),
+            pet: 0,
+            typing: false,
+            typed: 0.,
+            link: false,
+            ledge: None,
+            sideways: 0.,
+            last_vel: Pt::default(),
+            last_yaw: 0.45,
+            wobble: (0., 0., 0.),
+            words: 0,
         }
     }
 }
@@ -275,20 +455,63 @@ impl Chase {
     pub fn cross(&mut self) {
         self.crossed = true;
     }
-    /// The page scrolled, so the pet curls up and rolls along.
-    pub fn scroll(&mut self, amount: f32) {
-        self.scroll = (self.scroll + amount * 0.014).clamp(-5., 5.);
-        self.rolled = 0.;
+    /// Ends a nap with a small hop, for anything but the pointer itself.
+    fn rouse(&mut self) {
+        if self.act.lie > 0.5 {
+            self.act.startle = 0.;
+        }
         self.nap = 0.;
         self.quiet = self.quiet.min(0.3);
         self.antic = Antic::None;
     }
-    /// The volume changed, so the pet has something to say.
-    pub fn meow(&mut self) {
-        self.act.meow = 1.3;
-        self.nap = 0.;
-        self.quiet = self.quiet.min(0.3);
-        self.antic = Antic::None;
+    /// The page scrolled, so the pet curls up and rolls along.
+    pub fn scroll(&mut self, x: f32, y: f32) {
+        if !self.rules.rolls {
+            return;
+        }
+        let side = x.abs() > y.abs() * 1.5;
+        self.nudge = (self.nudge + x.abs().max(y.abs())).min(8.);
+        if self.nudge < 4. {
+            return;
+        }
+        // Rolling sideways, it follows its nose or goes back from there.
+        let amount = if side {
+            self.sideways = 0.8;
+            x * self.act.yaw.signum()
+        } else {
+            y
+        };
+        // The other way round, it turns back at once.
+        if self.scroll * amount < 0. {
+            self.scroll = 0.;
+        }
+        self.scroll = (self.scroll + amount * 0.045).clamp(-9., 9.);
+        self.way = amount.signum();
+        self.rolled = 0.;
+        self.rouse();
+    }
+    /// The volume changed, so the pet has something to say. `way` is 1 for
+    /// louder, 2 for quieter, 3 for muted and 4 for sound again.
+    pub fn meow(&mut self, way: i32) {
+        if !self.rules.talks {
+            return;
+        }
+        // One word lasts through a whole row of volume steps.
+        let going = self.act.meow > 0.2 && self.act.meow < 1.2;
+        let same = (way == 3) == (self.act.say == Say::Hush);
+        if going && same {
+            self.act.meow = self.act.meow.max(0.75);
+        } else {
+            self.act.meow = 1.3;
+            self.act.say = match way {
+                2 => Say::Small,
+                3 => Say::Hush,
+                4 => Say::Chirp,
+                _ => [Say::Meow, Say::Chirp, Say::Meow, Say::Note][self.words % 4],
+            };
+            self.words += 1;
+        }
+        self.rouse();
     }
     pub fn crossing(&self) -> bool {
         self.crossed
@@ -355,6 +578,12 @@ impl Chase {
         let shift = self.prev.map_or(Pt::default(), |p| mouse - p);
         self.prev = Some(mouse);
         let asleep = self.act.lie > 0.5;
+        if self.nap > DEEP {
+            // Nothing moves right now, so the clock may start over. That
+            // keeps it precise even when the pet runs for weeks.
+            self.act.t = self.act.t.rem_euclid(256.);
+            self.turns.clear();
+        }
         let moved = shift.len() > 0.2;
         if moved {
             if asleep && shift.len() > 0.6 {
@@ -380,17 +609,26 @@ impl Chase {
         let q = &mut self.act;
         q.t += dt;
         q.tap += dt;
+        q.past += dt;
         q.startle += dt;
         self.hold = if down { self.hold + dt } else { 0. };
         q.hold = self.hold > 0.15 && self.quiet > 0.05 && q.drag < 0.2;
         if tapped {
             // Each button has its own paw and the middle one takes both.
-            q.tap = 0.;
+            // Quick clicks take turns, while the other paw finishes its swing.
+            let (left, both) = (q.left, q.both);
+            let combo = q.tap < COMBO && !both && fresh & 4 == 0;
             q.left = match fresh {
-                0 => !q.left,
+                _ if combo => !left,
+                0 => !left,
                 b => b & 1 != 0,
             };
+            q.past = if combo { q.tap } else { 9. };
             q.both = fresh & 4 != 0;
+            q.tap = 0.;
+            if asleep {
+                q.startle = 0.;
+            }
             self.quiet = 0.;
             self.antic = Antic::None;
         }
@@ -419,7 +657,7 @@ impl Chase {
             self.turns.clear();
         }
         // Someone who is still dizzy cannot fall over again.
-        if hard >= 6 && q.tumble <= 0. && q.dizzy <= 0. {
+        if self.rules.dizzy && hard >= 6 && q.tumble <= 0. && q.dizzy <= 0. {
             q.tumble = 1.;
             q.dizzy = 1.;
             self.purr = 0.;
@@ -460,15 +698,32 @@ impl Chase {
         let love = (stroked || self.purr > 0.) as u8 as f32;
         q.love += (love - q.love) * (1. - (-dt * if love > 0. { 7. } else { 3. }).exp());
 
+        // Someone who types gets company, but no show.
+        self.typed = if self.typing && self.rules.types {
+            self.typed + dt
+        } else {
+            0.
+        };
+        let awake = self.act.doze < 0.9 || (self.typed > 1.2 && self.nap < DEEP);
+        let watching = self.typed > 0. && awake;
+        if watching {
+            self.quiet = self.quiet.min(START + 0.6);
+            self.antic = Antic::None;
+        }
+        let q = &mut self.act;
+        q.typing += (watching as u8 as f32 - q.typing) * (1. - (-dt * 5.).exp());
+        let curious = (self.link && self.quiet < 4.) as u8 as f32;
+        q.curious += (curious - q.curious) * (1. - (-dt * 9.).exp());
+
         // Pick a new idle trick each time the pointer comes to rest.
-        if self.quiet < START {
+        if self.quiet < START || !self.rules.tricks || watching {
             self.antic = Antic::None;
         } else if self.antic == Antic::None {
             let near = self.toy && !precision && dist < 75.;
             self.antic = if near {
-                GAMES[self.round % GAMES.len()]
+                games(self.pet)[self.round % GAMES.len()]
             } else {
-                HABITS[self.round % HABITS.len()]
+                QUIET[self.round % QUIET.len()]
             };
             self.round += 1;
         }
@@ -544,6 +799,13 @@ impl Chase {
             }
         }
         goal.0 = goal.0.clamp(mx, screen.0 - mx);
+        if let Some(ledge) = self.ledge.filter(|v| {
+            // Rather sit on top of the taskbar than halfway in front of it.
+            let resting = self.quiet > 0.6 && !precision && !playing && !petting && !rooted;
+            resting && mouse.1 < *v && (goal.1 - v).abs() < 34. * k
+        }) {
+            goal.1 = ledge.max(top);
+        }
         // It has to stand up before it can leave.
         let far = (goal - self.pos).len() > 8. * k;
         if far && q.sit.max(q.lie) > 0.5 {
@@ -657,7 +919,11 @@ impl Chase {
             // Show the belly side on.
             want = if q.yaw < 0. { -1.25 } else { 1.25 };
         }
-        if self.purr > 0. && q.tumble <= 0. {
+        self.sideways = (self.sideways - dt).max(0.);
+        if self.sideways > 0. && q.tumble <= 0. {
+            want = 1.4 * q.yaw.signum();
+        }
+        if self.purr > 0. && q.tumble <= 0. && !self.rules.still {
             // Purring pets turn in a happy little circle.
             q.yaw = wrap(q.yaw + dt * TAU / 2.4);
         } else {
@@ -667,17 +933,30 @@ impl Chase {
             );
         }
 
-        // Curl up while the page moves and finish the last turn afterwards.
+        // Curl up while the page moves. One notch is enough for a whole turn,
+        // and more scrolling turns it faster.
         self.rolled += dt;
-        let curl = (self.rolled < 0.32 && q.tumble <= 0.) as u8 as f32;
+        self.nudge = (self.nudge - dt * 20.).max(0.);
+        let moving = self.rolled < 0.32;
+        let curl = (q.tumble <= 0. && (moving || q.curl > 0.5 && q.spin != 0.)) as u8 as f32;
         if curl > 0. {
-            // On the move, the ball rolls over the ground.
-            self.scroll = (self.scroll + v * dt / 17.).clamp(-5., 5.);
-        }
-        let turn = (self.scroll * (1. - (-dt * 14.).exp())).clamp(-15. * dt, 15. * dt);
-        self.scroll -= turn;
-        q.spin = wrap(q.spin + turn);
-        if curl == 0. {
+            if moving {
+                // On the move, the ball rolls over the ground.
+                self.scroll = (self.scroll + v * dt / 17.).clamp(-9., 9.);
+            }
+            let least = if moving { 9. } else { 13. } * dt;
+            let owed = self.scroll * (1. - (-dt * 14.).exp());
+            let turn = (owed * self.way).clamp(least, 26. * dt) * self.way;
+            self.scroll -= turn.abs().min(self.scroll.abs()) * self.scroll.signum();
+            let from = q.spin;
+            q.spin = wrap(from + turn);
+            // Once the page rests, the turn ends on the feet.
+            if !moving && self.scroll.abs() < 0.5 && from * self.way < 0. && q.spin * self.way >= 0.
+            {
+                q.spin = 0.;
+            }
+        } else {
+            self.scroll = 0.;
             q.spin *= (-dt * 13.).exp();
         }
         q.curl += (curl - q.curl) * (1. - (-dt * if curl > 0. { 20. } else { 9. }).exp());
@@ -710,13 +989,60 @@ impl Chase {
         let wait = self.load && !far && self.speed < 20. && !self.dragging;
         ease(&mut q.sit, on(1.0, 1e9).max(wait as u8 as f32), 9.);
         let itch = self.antic == Antic::Scratch;
-        ease(&mut q.wash, on(1.45, 2.9) * !itch as u8 as f32, 11.);
+        let tidy = self.rules.tricks as u8 as f32;
+        ease(&mut q.wash, on(1.45, 2.9) * tidy * !itch as u8 as f32, 11.);
         ease(&mut q.scratch, on(1.4, 2.9) * itch as u8 as f32, 9.);
         ease(&mut q.yawn, on(3.2, 3.75), 9.);
         ease(&mut q.lie, on(3.9, 1e9), 3.2);
         ease(&mut q.doze, on(3.1, 1e9) * 0.5 + on(4.3, 1e9) * 0.5, 3.);
         self.nap = if self.asleep() { self.nap + dt } else { 0. };
         self.act.hush = smooth(self.nap + 2. - DEEP);
+        self.trail(dt, k);
+    }
+    /// Hats, bows and bells lag behind the body on small springs.
+    fn trail(&mut self, dt: f32, k: f32) {
+        let q = &mut self.act;
+        let kick = (self.vel - self.last_vel) * (1. / k);
+        self.last_vel = self.vel;
+        let (s, c) = q.yaw.sin_cos();
+        let ahead = kick.0 * s + kick.1 * c * 2.;
+        let aside = kick.0 * c - kick.1 * s * 2.;
+        let spun = wrap(q.yaw - self.last_yaw) + if q.tumble > 0.66 { dt * 9. } else { 0. };
+        self.last_yaw = q.yaw;
+        let (x, z, y) = &mut self.wobble;
+        *x -= ahead * 0.0105;
+        *z += aside * 0.0105 + spun * 1.1;
+        let started = |t: f32| t < dt * 1.01;
+        if started(q.startle) {
+            (*x, *y) = (*x - 2.4, *y + 52.);
+        }
+        if started((q.tap - 0.15).abs()) {
+            (*x, *y) = (*x + 2.2, *y + 18.);
+        }
+        if q.antic == Antic::Pounce && started((q.at - 1.02).abs()) {
+            (*x, *y) = (*x + 4., *y + 60.);
+        }
+        if q.dizzy > 0. && q.tumble == 0. {
+            *z += (q.t * 7.).cos() * q.dizzy * dt * 9.;
+        }
+        // Small steps keep the springs stable at any frame rate.
+        let parts = (dt / 0.004).ceil();
+        let part = dt / parts;
+        for _ in 0..parts as usize {
+            for (v, at, w, most) in [
+                (&mut self.wobble.0, &mut q.sway.0, 17., 0.55),
+                (&mut self.wobble.1, &mut q.sway.1, 17., 0.55),
+                (&mut self.wobble.2, &mut q.sway.2, 24., 6.),
+            ] {
+                *v += (-w * w * *at - 0.42 * w * *v) * part;
+                *at = (*at + *v * part).clamp(-most, most);
+            }
+        }
+        let still = |v: f32, at: f32| v.abs() < 0.01 && at.abs() < 0.001;
+        let ((a, b, c), (d, e, f)) = (self.wobble, q.sway);
+        if still(a, d) && still(b, e) && still(c, f) {
+            (self.wobble, q.sway) = ((0., 0., 0.), (0., 0., 0.));
+        }
     }
 }
 
@@ -731,14 +1057,14 @@ mod tests {
     }
     #[test]
     fn preferences_are_bounded() {
-        assert!(Settings::parse("0 9 0 1 72").is_none());
-        assert!(Settings::parse("0 0 6 1 72").is_none());
+        assert!(Settings::parse("0 12 0 1 72").is_none());
+        assert!(Settings::parse("0 0 8 1 72").is_none());
         assert_eq!(
             Settings::parse("0 3 1 0 250").unwrap(),
             Settings {
                 hat: 3,
                 toy: 1,
-                collar: false,
+                collar: 0,
                 size: Settings::MAX,
                 pet: 0,
                 ..Settings::default()
@@ -753,7 +1079,15 @@ mod tests {
         assert!(Settings::parse("0 3 1 0 72 0 9 1").unwrap().chase);
         let new = Settings::parse("0 3 1 0 72 0 18 1").unwrap();
         assert!(new.top().is_none() && new.asked);
-        assert!(Settings::default().collar);
+        assert_eq!(Settings::default().collar, 1);
+        // Switches and the theme came last. Files without them get the usual.
+        assert_eq!(new.on, Settings::default().on);
+        assert!(!new.on[SOUNDS] && new.on[TRICKS]);
+        let all = Settings::parse("7 11 7 5 72 0 5 1 33 2").unwrap();
+        assert!(all.on[TRICKS] && all.on[SOUNDS] && !all.on[DIZZY]);
+        assert_eq!((all.pet, all.hat, all.toy, all.theme), (7, 11, 7, 2));
+        assert_eq!(Settings::parse("0 0 0 1 72 0 5 1 33 9").unwrap().theme, 0);
+        assert!(Settings::parse("0 0 0 6 72").is_none());
     }
     #[test]
     fn it_faces_and_trails_the_pointer() {
@@ -825,8 +1159,8 @@ mod tests {
             match wake {
                 0 => hold(&mut c, Pt(320., 300.), 1),
                 1 => c.step(1. / 60., m, SCREEN, 72., true, false),
-                2 => c.scroll(5.),
-                _ => c.meow(),
+                2 => c.scroll(0., 5.),
+                _ => c.meow(0),
             }
             assert!(!c.deep());
             hold(&mut c, m, 6);
@@ -1041,13 +1375,32 @@ mod tests {
         // Scrolling rolls it up and it always lands on its feet.
         let mut c = new();
         for _ in 0..30 {
-            c.scroll(20.);
+            c.scroll(0., 20.);
             hold(&mut c, Pt(400., 400.), 1);
         }
         assert!(c.act.curl > 0.9 && c.act.spin != 0.);
         hold(&mut c, Pt(400., 400.), 90);
         assert!(c.act.curl == 0. && c.act.spin == 0.);
-        c.meow();
+        // One notch of a wheel is a whole turn either way, a hard scroll is
+        // several, and a finger that only rests on the pad is none.
+        let turned = |step: f32, times: usize| {
+            let (mut c, mut all) = (new(), 0.);
+            for i in 0..150 {
+                if i < times {
+                    c.scroll(0., step);
+                }
+                let from = c.act.spin;
+                hold(&mut c, Pt(400., 400.), 1);
+                all += wrap(c.act.spin - from);
+            }
+            assert!(c.act.curl == 0. && c.act.spin == 0.);
+            all / TAU
+        };
+        assert!((turned(12., 1) - 1.).abs() < 0.05, "{}", turned(12., 1));
+        assert!((turned(-40., 1) + 1.).abs() < 0.05, "{}", turned(-40., 1));
+        assert!(turned(12., 30) > 2.5, "{}", turned(12., 30));
+        assert_eq!(turned(1., 2), 0.);
+        c.meow(0);
         hold(&mut c, Pt(400., 400.), 10);
         assert!(c.act.meow > 1. && c.act.sit == 0.);
         // Waiting pets sit down and stay awake.
@@ -1062,6 +1415,132 @@ mod tests {
             assert_eq!(c.act.tumble, 0.);
         }
         assert!(c.act.love > 0.9);
+    }
+    #[test]
+    fn quick_clicks_take_turns() {
+        let mut c = Chase::default();
+        let m = Pt(400., 400.);
+        hold(&mut c, m, 60);
+        let click = |c: &mut Chase| {
+            c.buttons = 1;
+            c.step(1. / 60., m, SCREEN, 72., true, false);
+            c.buttons = 0;
+            hold(c, m, 9);
+        };
+        click(&mut c);
+        assert!(c.act.left && c.act.past > 1.);
+        click(&mut c);
+        // The left paw is still on its way back.
+        assert!(!c.act.left && c.act.past > c.act.tap && c.act.past < TAP);
+        click(&mut c);
+        assert!(c.act.left);
+        // After a break the button picks the paw again.
+        hold(&mut c, m, 60);
+        click(&mut c);
+        assert!(c.act.left && c.act.past > 1.);
+    }
+    #[test]
+    fn everything_wakes_it_with_a_hop() {
+        let m = Pt(300., 300.);
+        for wake in 0..4 {
+            let mut c = Chase::default();
+            hold(&mut c, m, 600);
+            assert!(c.asleep());
+            match wake {
+                0 => c.step(1. / 60., Pt(310., 300.), SCREEN, 72., false, false),
+                1 => c.step(1. / 60., m, SCREEN, 72., true, false),
+                2 => c.scroll(0., 5.),
+                _ => c.meow(2),
+            }
+            assert!(c.act.startle < 0.05, "{wake}");
+        }
+    }
+    #[test]
+    fn typing_keeps_it_company() {
+        let m = Pt(300., 300.);
+        let mut c = Chase {
+            typing: true,
+            ..Chase::default()
+        };
+        hold(&mut c, m, 1200);
+        assert!(c.act.sit > 0.95 && c.act.lie == 0. && c.act.typing > 0.9);
+        // A pause to think is fine. Typing on wakes it gently.
+        c.typing = false;
+        hold(&mut c, m, 400);
+        assert!(c.asleep());
+        c.typing = true;
+        hold(&mut c, m, 160);
+        assert!(c.act.lie < 0.05 && c.act.sit > 0.9 && c.act.startle > 1.);
+        c.rules.types = false;
+        hold(&mut c, m, 600);
+        assert!(c.asleep());
+    }
+    #[test]
+    fn switches_and_reduced_motion() {
+        let off = Settings {
+            on: [false; HABITS.len()],
+            ..Settings::default()
+        };
+        for rules in [
+            Rules::new(off, false),
+            Rules::new(Settings::default(), true),
+        ] {
+            let mut c = Chase {
+                rules,
+                toy: true,
+                ..Chase::default()
+            };
+            for _ in 0..900 {
+                hold(&mut c, Pt(400., 400.), 1);
+                assert!(c.act.antic == Antic::None && c.act.wash == 0. && c.act.scratch == 0.);
+            }
+            assert!(c.asleep());
+            c.scroll(0., 50.);
+            hold(&mut c, Pt(400., 400.), 5);
+            assert_eq!(c.act.curl, 0.);
+            for i in 0..60 {
+                let x = 400. + if (i / 4) % 2 == 0 { 30. } else { -30. };
+                hold(&mut c, Pt(x, 400.), 1);
+                assert_eq!(c.act.tumble, 0.);
+            }
+            c.meow(1);
+            assert_eq!(c.act.meow > 0., rules.talks);
+        }
+    }
+    #[test]
+    fn hats_swing_and_settle() {
+        let mut c = Chase {
+            top: Some(700.),
+            ..Chase::default()
+        };
+        hold(&mut c, Pt(60., 400.), 60);
+        let mut most = 0f32;
+        for _ in 0..90 {
+            hold(&mut c, Pt(950., 400.), 1);
+            most = most.max(c.act.sway.0.abs());
+        }
+        assert!((0.08..0.56).contains(&most), "{most}");
+        hold(&mut c, Pt(950., 400.), 900);
+        assert_eq!(c.act.sway, (0., 0., 0.));
+    }
+    #[test]
+    fn sideways_scrolling_rolls_sideways() {
+        let mut c = Chase::default();
+        hold(&mut c, Pt(400., 400.), 40);
+        for _ in 0..20 {
+            c.scroll(20., 1.);
+            hold(&mut c, Pt(400., 400.), 1);
+        }
+        assert!(c.act.curl > 0.8 && c.act.yaw.abs() > 1.1);
+    }
+    #[test]
+    fn it_sits_on_the_taskbar() {
+        let mut c = Chase {
+            ledge: Some(760.),
+            ..Chase::default()
+        };
+        hold(&mut c, Pt(400., 752.), 400);
+        assert!((c.pos.1 - 760.).abs() < 1., "{:?}", c.pos);
     }
     #[test]
     fn stroking_makes_it_purr() {

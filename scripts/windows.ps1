@@ -1,3 +1,7 @@
+# Builds dist/Pawskip.exe on Windows.
+#
+# Set PAWSKIP_THUMBPRINT to the thumbprint of a code signing certificate in the
+# store of this user to sign the program. docs/Release.md has the details.
 $ErrorActionPreference = "Stop"
 Set-Location "$PSScriptRoot/.."
 # Keep the home folder of whoever builds this out of the binary.
@@ -5,5 +9,11 @@ cargo build --locked --release --config "target.'cfg(all())'.rustflags=['--remap
 if ($LASTEXITCODE -ne 0) { throw "Cargo build failed" }
 New-Item -ItemType Directory -Path dist -Force | Out-Null
 Copy-Item target/release/pawskip.exe dist/Pawskip.exe
-Copy-Item assets/OFL.txt dist/
-Compress-Archive -Path dist/Pawskip.exe,dist/OFL.txt -DestinationPath dist/Pawskip-Windows-x64.zip -Force
+if ($env:PAWSKIP_THUMBPRINT) {
+    signtool sign /sha1 $env:PAWSKIP_THUMBPRINT /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 dist/Pawskip.exe
+    if ($LASTEXITCODE -ne 0) { throw "Signing failed" }
+}
+Copy-Item assets/OFL.txt, assets/Notices.txt, "native/Uninstall Pawskip.cmd" dist/
+Copy-Item LICENSE dist/License.txt
+$files = "Pawskip.exe", "Uninstall Pawskip.cmd", "License.txt", "Notices.txt", "OFL.txt" | ForEach-Object { "dist/$_" }
+Compress-Archive -Path $files -DestinationPath dist/Pawskip-Windows-x64.zip -Force

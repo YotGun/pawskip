@@ -108,11 +108,13 @@ impl Motion {
             2 => 4.5 * self.pace,
             3 => 0.8 * self.live + 2.6 * self.pace,
             4 => 0.42 * self.live + 0.35 * self.pace,
+            // Two flaps, and a rest with open wings now and then.
+            6 => 0.55 * self.live + 2.2 * self.pace,
             _ => 0.,
         };
         self.beat = (self.beat + rate * dt).fract();
         let angle = match kind {
-            0 if going => {
+            0 | 7 if going => {
                 // The stretch follows the direction of travel and looks the
                 // same both ways.
                 let near = |a: f32| turn((a - self.tilt) * 2.) * 0.5;
@@ -122,8 +124,9 @@ impl Motion {
             2 | 3 if going => turn(180. - heading),
             // The quill leads and the vane trails behind.
             4 if going => heading - 135.,
+            6 if going => 26. * self.head.0 / self.head.len(),
             // Short stops do not count.
-            0 => self.tilt,
+            0 | 7 => self.tilt,
             _ if self.rest < 0.35 => self.tilt,
             _ => 0.,
         };
@@ -133,7 +136,8 @@ impl Motion {
     pub fn pose(&self, kind: usize, squash: f32) -> Pose {
         let turn = |v: f32, n: f32| (v.rem_euclid(1.) * n) as u8;
         // Only what shows on this toy counts, so a still one is drawn once.
-        let moves = matches!(kind, 2..=4);
+        let moves = matches!(kind, 2..=4 | 6);
+        let round = matches!(kind, 0 | 7);
         Pose {
             spin: if kind == 1 {
                 turn(self.spin / TAU, SPINS)
@@ -141,13 +145,13 @@ impl Motion {
                 0
             },
             beat: if moves { turn(self.beat, BEATS) } else { 0 },
-            pace: if kind < 5 && kind != 1 {
+            pace: if moves || round {
                 (self.pace * 4.).round() as u8
             } else {
                 0
             },
             right: (1..4).contains(&kind) && self.right,
-            tilt: if kind == 1 || kind > 4 || (kind == 0 && self.pace < 0.125) {
+            tilt: if matches!(kind, 1 | 5) || (round && self.pace < 0.125) {
                 0
             } else {
                 (self.tilt / LEAN).round() as i8
@@ -242,6 +246,32 @@ pub fn toy(p: &mut Canvas, kind: usize, pose: Pose) {
             p.line("M4-12 L-2-3 M13-9 L3 1 M12 0 L-1 7", 2., 0xf6c3c8);
             p.line2("M-21 21 Q-5 4 13-14", 2.8, 0xb8606f);
         }
+        6 => {
+            // Wings close and open around a still body.
+            let a = pose.beat as f32 / BEATS * TAU;
+            let open = 0.62 + 0.38 * (a * 2.).cos().max(-0.55) * if a < 3.3 { 1. } else { 0.25 };
+            p.tilt(lean);
+            let mut p = p.at(0., -1.6 * (1. - open), 1.);
+            for side in [-1., 1.] {
+                let mut wing = p.at(side * 1.2, 0., 1.);
+                wing.scale(side * open, 1.);
+                wing.shape("M0 2 C2-9 9-19 18-16 C24-13 19 0 0 3Z", 0xf2a65a);
+                wing.shape("M0 2 C10 1 18 5 15 12 C12 18 2 13 0 4Z", 0xe88a5c);
+                if wing.border == 0. {
+                    wing.dot(13., -10., 3., 0xfbe0a8);
+                    wing.dot(9.5, 8., 2.3, 0xfbe0a8);
+                }
+            }
+            p.line("M-1-9 Q-4-15-8-16 M1-9 Q4-15 8-16", 1.5, INK);
+            p.shape("M0-10 C3.200-10 3-5 2.600 0 C2.400 6 1.500 12 0 13 C-1.500 12-2.400 6-2.600 0 C-3-5-3.200-10 0-10Z", INK);
+        }
+        7 => {
+            p.tilt(lean);
+            p.scale(1. + 0.35 * pace, 1. - 0.16 * pace);
+            p.dot(0., 0., 13., 0xf4796f);
+            p.dot(0., 0., 8.4, 0xe5362f);
+            p.dot(0., 0., 4., 0xffd9d2);
+        }
         _ => {
             p.shape("M-10-17 L-10 13 L-3 7 L2 18 L7 16 L2 5 L11 5Z", INK);
             p.shape("M-7.500-10.500 L-7.500 7.500 L-2 3 L3.500 14.500 L4 14.300 L-1.500 2.500 L4.500 2.500Z", RIM);
@@ -269,17 +299,17 @@ mod tests {
     }
     #[test]
     fn every_toy_moves_in_its_own_way() {
-        for kind in 0..6 {
+        for kind in 0..8 {
             let mut m = Motion::default();
             let poses = run(&mut m, kind, Pt(5., 0.), 60);
             let mut seen = poses.clone();
             seen.dedup();
-            // The arrow never changes and the ball only stretches.
+            // The arrow never changes. The ball and the dot only stretch.
             assert!(
                 if kind == 5 {
                     seen.len() == 1
                 } else {
-                    seen.len() > [2, 20, 20, 20, 10][kind]
+                    seen.len() > [2, 20, 20, 20, 10, 0, 10, 2][kind]
                 },
                 "{kind}"
             );
@@ -348,8 +378,8 @@ mod tests {
     #[test]
     fn compass_sheet() {
         let cell = 96u32;
-        let mut sheet = Pixmap::new(cell * 8, cell * 5).unwrap();
-        for kind in 0..5 {
+        let mut sheet = Pixmap::new(cell * 8, cell * 8).unwrap();
+        for kind in 0..8 {
             for i in 0..8 {
                 let a = i as f32 / 8. * TAU;
                 let mut m = Motion::default();
@@ -377,8 +407,8 @@ mod tests {
     #[test]
     fn toy_sheet() {
         let (cell, k) = (96u32, 3.);
-        let mut sheet = Pixmap::new(cell * 12, cell * 5).unwrap();
-        for kind in 0..5 {
+        let mut sheet = Pixmap::new(cell * 12, cell * 8).unwrap();
+        for kind in 0..8 {
             let mut m = Motion::default();
             run(&mut m, kind, Pt(if kind == 3 { -5. } else { 5. }, 1.5), 30);
             for i in 0..12 {
@@ -412,6 +442,10 @@ mod tests {
 
 /// Draws a toy on a square picture that covers 32 points.
 pub fn sticker(pix: &mut tiny_skia::Pixmap, scale: f32, kind: usize, pose: Pose) {
-    let k = if kind == 0 { 0.40 } else { 0.44 };
+    let k = match kind {
+        0 => 0.40,
+        6 => 0.46,
+        _ => 0.44,
+    };
     sticker_toy(&mut Canvas::new(pix, scale).at(16., 16., k), kind, pose);
 }

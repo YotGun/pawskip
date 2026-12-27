@@ -7,9 +7,12 @@
   <key>CFBundleIconFile</key><string>Pawskip.icns</string>
   <key>CFBundleName</key><string>Pawskip</string>
   <key>CFBundleDisplayName</key><string>Pawskip</string>
-  <key>CFBundleVersion</key><string>1</string>
-  <key>CFBundleShortVersionString</key><string>0.1.0</string>
+  <key>CFBundleVersion</key><string>@VERSION@</string>
+  <key>CFBundleShortVersionString</key><string>@VERSION@</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>LSMinimumSystemVersion</key><string>12.0</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.entertainment</string>
+  <key>NSHumanReadableCopyright</key><string>Copyright 2026 YotGun</string>
+  <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

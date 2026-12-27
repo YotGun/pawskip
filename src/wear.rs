@@ -1,8 +1,8 @@
 //! Hats and the bowtie collar, built as real parts so they hold from any angle.
 use crate::{
-    coat::{Mat, BUNNY},
+    coat::Mat,
     figure::Act,
-    model::Settings,
+    model::{bunny, smooth, Settings},
     rig::*,
 };
 use std::f32::consts::{PI, TAU};
@@ -14,15 +14,25 @@ const BELL: u8 = 13;
 const GOLD: u32 = 0xf2bd3f;
 const GOLD_DARK: u32 = 0x9c6a1d;
 const CREAM: u32 = 0xfffaee;
+/// The ties of the strawberry bonnet. Its menu picture leaves them out.
+pub const YARN: u32 = 0xd8363d;
 
-/// The PetSoKoo bunny ear bowtie collar. Red karakusa cotton, two pointed ears
+/// All collars share the band. The first is the PetSoKoo bunny ear bowtie. Red karakusa cotton, two pointed ears
 /// pinched under a gold loop, a round bell beside an oval koban charm and a
 /// black cat face breakaway buckle.
 pub fn collar(sc: &mut Scene, s: Settings, root: Frame3, chest: V, head: Frame3, a: &Act) {
-    if !s.collar {
+    if s.collar == 0 {
         return;
     }
-    let bunny = s.pet == BUNNY;
+    let bunny = bunny(s.pet);
+    let cloth = Mat::Cloth {
+        blue: s.collar == 2,
+    };
+    let band = match s.collar {
+        3 => Mat::Solid(0x3c8a86),
+        4 => Mat::Dots,
+        _ => cloth,
+    };
     let up = (head.o - chest).unit();
     let c = chest.mix(head.o, 0.47);
     // Follow half of the head's turn, like a loose collar would.
@@ -33,13 +43,28 @@ pub fn collar(sc: &mut Scene, s: Settings, root: Frame3, chest: V, head: Frame3,
         m: Rot(x, up, x.cross(up)),
     };
     let r = if bunny { 11.2 } else { 12.4 };
+    if s.collar == 5 {
+        // Two tones of pearl, so that they read as single beads.
+        for i in 0..24 {
+            let t = i as f32 / 24. * TAU;
+            let tone = [0xfffaf1, 0xe9d9cb][i % 2];
+            let big = 2.1 + 0.9 * (t * 0.5).cos().abs().powi(6);
+            let at = V(
+                t.sin() * (r + 0.6),
+                -0.6 - 0.9 * t.cos(),
+                t.cos() * (r + 1.2),
+            );
+            sc.ball(ring, at, big, Mat::Solid(tone), BOW);
+        }
+        return;
+    }
     for i in 0..36 {
         let t = i as f32 / 36. * TAU;
         let b = sc.blob(
             ring.sub(V(t.sin() * r, 0., t.cos() * r), Rot::y(t)),
             V(0., 0., 0.),
             V(1.9, 2.5, 1.3),
-            Mat::Cloth,
+            band,
             BOW,
         );
         b.rest = V(t * r, 1.3, 0.);
@@ -59,19 +84,40 @@ pub fn collar(sc: &mut Scene, s: Settings, root: Frame3, chest: V, head: Frame3,
         );
     }
 
+    // Tucked away while it rolls.
+    let open = 1. - smooth(a.curl * 1.4);
+    if open < 0.2 {
+        return;
+    }
     // The knot sits just under the chin, on top of the ruff.
-    let sway = (a.phase * 2.).sin() * 0.10 * a.run.max(a.walk * 0.5) + (a.t * 2.3).sin() * 0.02;
+    let sway = a.sway.1 * 0.9
+        + (a.phase * 2.).sin() * 0.10 * a.run.max(a.walk * 0.5)
+        + (a.t * 2.3).sin() * 0.02;
     let front = Frame3 {
         o: ring.at(V(0., -1.2, r + 1.2)),
         m: Rot(x, V(0., 1., 0.), x.cross(V(0., 1., 0.))),
     }
-    .sub(V(0., 0., 0.), Rot::z(sway).then(Rot::x(-0.42)));
-    let flap = 0.10 * (a.phase * 2.).cos() * a.run;
-    for e in [-1., 1.] {
+    .sub(
+        V(0., 0., 0.),
+        Rot::z(sway).then(Rot::x(-0.42 + a.sway.0 * 0.7 - a.sway.2 * 0.05)),
+    );
+    let flap = 0.10 * (a.phase * 2.).cos() * a.run + a.sway.2 * 0.05;
+    if s.collar == 4 {
+        // A kerchief that hangs down in one point.
+        for i in 0..=22 {
+            let t = i as f32 / 22.;
+            let w = 11.5 * open * (1. - t).powf(0.85) + 0.7;
+            let at = V(0., 1.5 - 16. * open * t, 0.6 + 1.6 * (PI * t).sin());
+            sc.blob(front, at, V(w, 1.3, 1.5), Mat::Dots, BOW);
+        }
+        return;
+    }
+    let bows: &[f32] = if s.collar == 3 { &[] } else { &[-1., 1.] };
+    for &e in bows {
         // Each half is a long leaf, narrow at the knot, full in the middle
         // and drawn to a point.
         let f = front.sub(V(e * 0.8, 0., 0.), Rot::z(e * (0.86 + flap)));
-        let len = 16.5;
+        let len = 16.5 * open;
         for i in 0..=24 {
             let t = i as f32 / 24.;
             let w = 0.9 + 4.3 * (PI * t.powf(0.80)).sin().max(0.).powf(0.85) + 0.7 * (1. - t);
@@ -80,23 +126,35 @@ pub fn collar(sc: &mut Scene, s: Settings, root: Frame3, chest: V, head: Frame3,
                 f,
                 V(e * -0.9 * (PI * t).sin(), -len * t, bow),
                 V(w, 1.4, 1.3),
-                Mat::Cloth,
+                cloth,
                 BOW,
             );
             b.rest = V(b.rest.0 + e * 30., b.rest.1 + 1.5, 0.);
         }
     }
-    sc.blob(front, V(0., -0.4, 1.2), V(2.2, 2., 1.7), Mat::Cloth, BOW)
-        .rest = V(3., 2., 0.);
+    if s.collar < 3 {
+        sc.blob(front, V(0., -0.4, 1.2), V(2.2, 2., 1.7), cloth, BOW)
+            .rest = V(3., 2., 0.);
+    }
     // Gold triangle loop.
     let gold = Mat::Solid(GOLD);
-    let swing = front.sub(V(0., -0.4, 3.2), Rot::z(-sway * 1.6));
+    let swing = front.sub(V(0., -0.4, 3.2), Rot::z(-sway * 1.6 + a.sway.1 * 1.5));
     for (p, q) in [
         (V(0., 0.4, 0.), V(-1.5, -3., 0.5)),
         (V(0., 0.4, 0.), V(1.5, -3., 0.5)),
         (V(-1.5, -3., 0.5), V(1.5, -3., 0.5)),
     ] {
         sc.rod(swing, p, q, 0.5, 0.5, gold, BOW);
+    }
+    if s.collar == 3 {
+        // One big bell instead of the bow.
+        let bell = swing.sub(V(0., -6., 0.8), Rot::ID);
+        sc.ball(bell, V(0., 0., 0.), 4.4, gold, BELL);
+        let shine = Mat::Solid(0xfff3c4);
+        sc.blob(bell, V(-1.4, 1.5, 3.4), V(1.2, 1., 0.9), shine, BELL);
+        let slot = Mat::Solid(GOLD_DARK);
+        sc.blob(bell, V(0., -1.6, 3.4), V(2.8, 0.6, 1.1), slot, BELL);
+        return;
     }
     let bell = swing.sub(V(-2.1, -5.9, 0.8), Rot::ID);
     sc.ball(bell, V(0., 0., 0.), 2.9, gold, BELL);
@@ -120,6 +178,19 @@ pub fn collar(sc: &mut Scene, s: Settings, root: Frame3, chest: V, head: Frame3,
 
 pub fn hat(sc: &mut Scene, kind: usize, h: Frame3, a: &Act) {
     let bob = (a.phase * 2.).cos() * a.run;
+    // How loosely each one sits.
+    let loose = [
+        0f32, 0.12, 0.3, 0.9, 0.2, 1.3, 0.55, 0.8, 0.2, 0.5, 0.35, 0.2,
+    ][kind.min(11)];
+    let own = h;
+    let h = h
+        .sub(
+            V(0., 12. + a.sway.2.max(0.) * loose.min(0.6), 0.),
+            Rot::x(a.sway.0 * loose).then(Rot::z(a.sway.1 * loose)),
+        )
+        .sub(V(0., -12., 0.), Rot::ID);
+    // Soft tips swing further than the rest.
+    let tip = Rot::x(a.sway.0 * 1.2 - 0.05 * bob).then(Rot::z(a.sway.1 * 1.4));
     match kind {
         1 => {
             // Teddy fleece hood with an open face and tall lined ears.
@@ -139,7 +210,8 @@ pub fn hat(sc: &mut Scene, kind: usize, h: Frame3, a: &Act) {
                 sc.ball(h, V(x, y, z - 1.2), r, Mat::Fleece, HAT);
             }
             for sign in [-1., 1.] {
-                let lean = Rot::x(-0.16 - 0.18 * bob).then(Rot::z(-sign * 0.17));
+                let lean = Rot::x(-0.16 - 0.18 * bob + a.sway.0 * 0.8)
+                    .then(Rot::z(-sign * 0.17 + a.sway.1 * 0.8));
                 let f = h.sub(V(sign * 8., 14.5, -1.), lean.then(Rot::y(sign * 0.15)));
                 for i in 0..=28 {
                     let t = i as f32 / 28.;
@@ -158,7 +230,8 @@ pub fn hat(sc: &mut Scene, kind: usize, h: Frame3, a: &Act) {
         }
         2 => {
             // Crochet strawberry bonnet with a wavy white brim.
-            sc.blob(h, V(0., 11.5, -1.), V(13.6, 13.4, 14.), Mat::Straw, HAT);
+            sc.blob(h, V(0., 11.5, -1.), V(13.6, 13.4, 14.), Mat::Straw, HAT)
+                .keep = Some(|p| p.1 > 10.);
             for i in 0..44 {
                 let t = i as f32 / 44. * TAU;
                 let wave = (t * 11.).sin();
@@ -193,9 +266,9 @@ pub fn hat(sc: &mut Scene, kind: usize, h: Frame3, a: &Act) {
             }
             // Red yarn ties, short enough to leave the bell clear.
             for sign in [-1., 1.] {
-                let red = Mat::Solid(0xd8363d);
+                let red = Mat::Solid(YARN);
                 sc.rod(
-                    h,
+                    own,
                     V(sign * 17.6, 6., 1.),
                     V(sign * 15.2, -9., 3.),
                     0.95,
@@ -320,6 +393,104 @@ pub fn hat(sc: &mut Scene, kind: usize, h: Frame3, a: &Act) {
                 sc.blob(f, V(0., 22. * t, 0.), V(r, 1.6, r), Mat::Party, HAT);
             }
             sc.ball(f, V(0., 23.5, 0.), 3.4, Mat::Solid(CREAM), BELL);
+        }
+        8 => {
+            // Ribbed beanie with a folded brim and a bobble.
+            sc.blob(h, V(0., 10., -1.4), V(16.4, 14.6, 15.8), Mat::Knit, HAT)
+                .keep = Some(|p| p.1 > 9.5);
+            for i in 0..48 {
+                let t = i as f32 / 48. * TAU;
+                let (s, c) = t.sin_cos();
+                let at = V(s * 17.2, 11.4 - 0.9 * c, c * 16.2 - 1.2);
+                let tone = [0xf6e7cf, 0xeed9bb][i / 2 % 2];
+                sc.blob(
+                    h.sub(at, Rot::y(t)),
+                    V(0., 0., 0.),
+                    V(1.7, 3.1, 1.9),
+                    Mat::Solid(tone),
+                    TOP,
+                );
+            }
+            let f = h.sub(V(0., 23., -1.4), tip);
+            for i in 0..14 {
+                let t = i as f32 * 2.4;
+                let y = i as f32 / 13. * 2. - 1.;
+                let r = (1. - y * y).sqrt() * 2.6;
+                let at = V(t.cos() * r, 3.4 + y * 2.6, t.sin() * r);
+                sc.ball(f, at, 2.3, Mat::Solid(0xf6e7cf), BELL);
+            }
+        }
+        9 => {
+            // Wizard hat with a wide brim and a bent tip.
+            let f = h.sub(V(0., 14.6, -0.5), Rot::x(-0.12).then(Rot::z(-0.06)));
+            sc.blob(
+                f,
+                V(0., 0., 0.),
+                V(18.5, 1.5, 17.5),
+                Mat::Solid(0x5a4b86),
+                HAT,
+            );
+            sc.blob(
+                f,
+                V(0., 2.6, 0.),
+                V(11.4, 1.9, 11.4),
+                Mat::Solid(0xf5cf62),
+                TOP,
+            );
+            let mut at = f.sub(V(0., 2.5, 0.), Rot::ID);
+            let bend = Rot::z(-0.055 + a.sway.1 * 0.09).then(Rot::x(-0.02 + a.sway.0 * 0.09));
+            for i in 0..=22 {
+                let t = i as f32 / 22.;
+                let r = 10.6 * (1. - t).powf(0.9) + 0.9;
+                let b = sc.blob(at, V(0., 0., 0.), V(r, 1.5, r), Mat::Night, HAT);
+                b.rest = V(0., 25. * t, 0.);
+                at = at.sub(V(0., 1.12, 0.), bend);
+            }
+        }
+        10 => {
+            // A ring of daisies on green stems.
+            for i in 0..40 {
+                let t = i as f32 / 40. * TAU;
+                let at = V(t.sin() * 16.2, 11.6 - 1.4 * t.cos(), t.cos() * 15. - 0.6);
+                sc.ball(h, at, 1.3, Mat::Solid(0x7fb35a), HAT);
+            }
+            for i in 0..9 {
+                let t = i as f32 / 9. * TAU;
+                let at = V(t.sin() * 16.8, 12. - 1.4 * t.cos(), t.cos() * 15.6 - 0.6);
+                let f = h.sub(at, Rot::y(t).then(Rot::x(-0.35)));
+                let petal = Mat::Solid([0xfffaee, 0xf9c9cf, 0xfffaee][i % 3]);
+                for n in 0..6 {
+                    let (s, c) = (n as f32 / 6. * TAU + t).sin_cos();
+                    sc.blob(f, V(s * 2.9, c * 2.9, 0.8), V(1.9, 1.9, 1.), petal, TOP);
+                }
+                sc.blob(
+                    f,
+                    V(0., 0., 1.8),
+                    V(1.6, 1.6, 1.1),
+                    Mat::Solid(0xf2bd3f),
+                    BELL,
+                );
+            }
+        }
+        11 => {
+            // Santa hat. The tail flops over to one side.
+            for i in 0..30 {
+                let t = i as f32 / 30. * TAU;
+                let (s, c) = t.sin_cos();
+                let r = 3.1 + 0.3 * (i as f32 * 2.1).sin();
+                let at = V(s * 15.4, 12.4 - 1.2 * c, c * 14.6 - 1.);
+                sc.ball(h, at, r, Mat::Solid(CREAM), TOP);
+            }
+            let mut at = h.sub(V(0., 12.5, -1.), Rot::x(-0.1));
+            let bend = Rot::z(-0.115 + a.sway.1 * 0.12).then(Rot::x(a.sway.0 * 0.1));
+            for i in 0..=20 {
+                let t = i as f32 / 20.;
+                let r = 14.4 * (1. - t).powf(0.75) + 1.9;
+                let b = sc.blob(at, V(0., 0., 0.), V(r, 2.4, r), Mat::Santa, HAT);
+                b.rest = V(0., 26. * t, 0.);
+                at = at.sub(V(0., 1.42, 0.), bend);
+            }
+            sc.ball(at, V(0., 1.6, 0.), 3.9, Mat::Solid(CREAM), BELL);
         }
         _ => {}
     }

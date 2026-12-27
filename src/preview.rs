@@ -7,9 +7,11 @@ fn rest(yaw: f32) -> Act {
     Act {
         yaw,
         tap: 9.,
+        past: 9.,
         startle: 9.,
         ball: (yaw.sin() * 50., yaw.cos() * 50.),
-        t: 1.,
+        // A moment with open eyes.
+        t: 1.6,
         ..Act::default()
     }
 }
@@ -42,7 +44,7 @@ fn turnaround() {
         for i in 0..8 {
             v.push((
                 Settings {
-                    collar: pet == 0,
+                    collar: (pet == 0) as usize,
                     ..with(pet, 0)
                 },
                 rest(i as f32 * 0.7854),
@@ -310,11 +312,212 @@ fn wardrobe() {
     sheet("hats", 7, (290., 330.), 2.2, &v);
 }
 
+/// Everything there is to pick, and the smaller signs of life.
+#[test]
+fn catalog() {
+    use crate::figure::Antic::*;
+    let mut v = vec![];
+    for yaw in [0.4, -0.7, 2.5] {
+        for pet in 0..PETS.len() {
+            v.push((with(pet, 0), rest(yaw)));
+        }
+    }
+    for i in 0..8 {
+        let collar = [2, 3, 4, 5, 2, 3, 4, 5][i];
+        let s = Settings {
+            collar,
+            ..with([0, 1, 2, 3, 6, 5, 4, 7][i], 0)
+        };
+        v.push((s, rest(if i < 4 { 0.35 } else { -1.3 })));
+    }
+    for yaw in [0.35, 1.5] {
+        for i in 0..8 {
+            v.push((with([0, 3][i / 4], 8 + i % 4), rest(yaw)));
+        }
+    }
+    let base = rest(-0.55);
+    let sit = Act { sit: 1., ..base };
+    for pet in [0, 3] {
+        for t in [2.9, 1.] {
+            let wash = Act { wash: 1., t, ..sit };
+            v.push((with(pet, 0), wash));
+        }
+        let more = [
+            Act {
+                scratch: 1.,
+                t: 1.2,
+                ..sit
+            },
+            Act {
+                antic: Stretch,
+                at: 0.7,
+                ..base
+            },
+            Act {
+                curious: 1.,
+                ..base
+            },
+            Act { typing: 1., ..sit },
+            Act {
+                meow: 0.7,
+                say: Say::Hush,
+                ..base
+            },
+            Act {
+                meow: 0.7,
+                say: Say::Note,
+                ..base
+            },
+        ];
+        v.extend(more.map(|a| (with(pet, 0), a)));
+    }
+    sheet("catalog", 8, (300., 330.), 1.9, &v);
+}
+/// No ear, hat or bubble may reach the edge of the picture it is drawn on.
+#[test]
+fn nothing_is_cut_off() {
+    use crate::figure::Antic::{Pounce, Stretch};
+    let base = rest(0.);
+    let mut poses = vec![
+        Act {
+            sit: 1.,
+            load: 1.,
+            ..base
+        },
+        Act {
+            sit: 1.,
+            yawn: 1.,
+            ..base
+        },
+        Act {
+            love: 1.,
+            t: 1.24,
+            ..base
+        },
+        Act {
+            love: 1.,
+            startle: 0.15,
+            ..base
+        },
+        Act { meow: 0.7, ..base },
+        Act {
+            meow: 0.7,
+            sit: 1.,
+            ..base
+        },
+        Act {
+            meow: 0.7,
+            startle: 0.15,
+            ..base
+        },
+        Act {
+            meow: 0.7,
+            curious: 1.,
+            love: 1.,
+            ..base
+        },
+        Act { dizzy: 1., ..base },
+        Act {
+            tap: 0.11,
+            both: true,
+            ..base
+        },
+        Act { tap: 0.09, ..base },
+        Act {
+            tap: 0.17,
+            left: true,
+            ..base
+        },
+        Act {
+            antic: Pounce,
+            at: 0.92,
+            ..base
+        },
+        Act {
+            antic: Stretch,
+            at: 0.9,
+            ..base
+        },
+        Act { brake: 1., ..base },
+        Act {
+            drag: 1.,
+            walk: 1.,
+            ..base
+        },
+        Act {
+            sit: 1.,
+            lie: 1.,
+            doze: 1.,
+            ..base
+        },
+        Act {
+            sit: 1.,
+            wash: 1.,
+            ..base
+        },
+        Act {
+            sway: (0.55, 0.55, 6.),
+            ..base
+        },
+    ];
+    for i in 0..12 {
+        let u = i as f32 / 12.;
+        poses.push(Act {
+            tumble: 1. - u * 0.99,
+            dizzy: 1.,
+            ..base
+        });
+        poses.push(Act {
+            run: 1.,
+            phase: u * 6.283,
+            ..base
+        });
+        poses.push(Act {
+            curl: 1.,
+            spin: u * 6.283,
+            ..base
+        });
+    }
+    let k = 0.6;
+    let mut slot = None;
+    let mut tight = [f32::MAX; 4];
+    for hat in 0..HATS.len() {
+        for pet in [0, 3] {
+            for a in &poses {
+                for i in 0..8 {
+                    let yaw = i as f32 * 0.7854;
+                    let (pix, foot) = pet::sprite(&mut slot, k);
+                    let ball = (yaw.sin() * 45., yaw.cos() * 45.);
+                    pet::pet(pix, with(pet, hat), &Act { yaw, ball, ..*a }, foot, k);
+                    let (w, h) = (pix.width() as usize, pix.height() as usize);
+                    let ink = |x: usize, y: usize| pix.data()[(y * w + x) * 4 + 3] > 3;
+                    let row = |y: usize| (0..w).any(|x| ink(x, y));
+                    let col = |x: usize| (0..h).any(|y| ink(x, y));
+                    let free = [
+                        (0..w).position(col).unwrap(),
+                        (0..h).position(row).unwrap(),
+                        (0..w).rev().position(col).unwrap(),
+                        (0..h).rev().position(row).unwrap(),
+                    ];
+                    for (t, f) in tight.iter_mut().zip(free) {
+                        *t = t.min(f as f32 / k);
+                    }
+                    assert!(
+                        free.iter().all(|v| *v > 0),
+                        "{pet} {hat} {yaw} {free:?} {a:?}"
+                    );
+                }
+            }
+        }
+    }
+    eprintln!("room left, top, right, bottom {tight:?}");
+}
+
 /// Matches the rabbit in hand picked reel frames for a side by side check.
 #[test]
 fn reel_match() {
     let bare = Settings {
-        collar: false,
+        collar: 0,
         ..with(3, 0)
     };
     let list = [
@@ -444,6 +647,17 @@ fn closeup() {
         ),
     ];
     sheet("close", 4, (480., 560.), 4., &list);
+    // The bunny cleans its cheeks and then one ear.
+    let wash = |i: usize| Act {
+        sit: 1.,
+        wash: 1.,
+        ..Act {
+            t: 2.6 + i as f32 * 0.35,
+            ..rest(0.5)
+        }
+    };
+    let list: Vec<_> = (0..8).map(|i| (with(3, 0), wash(i))).collect();
+    sheet("wash", 8, (300., 330.), 2.4, &list);
 }
 /// Prints the cost of one desktop frame at the default size on a dense display.
 #[test]
@@ -534,10 +748,10 @@ fn render_demo() {
         // Then a drag, some scrolling and a word at the end.
         let drag = (21.4..23.5).contains(&t);
         if (23.9..24.5).contains(&t) {
-            chase.scroll(22.);
+            chase.scroll(0., 22.);
         }
         if i == 1530 {
-            chase.meow();
+            chase.meow(1);
         }
         chase.step(1. / 60., m, Pt(720., 450.), size, tap || drag, false);
         let mut frame = bg.clone();
