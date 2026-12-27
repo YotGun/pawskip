@@ -9,7 +9,9 @@ cargo test --release
 ./scripts/windows.sh     # dist/Pawskip-Windows-x64.zip
 ```
 
-Create a GitHub release with a tag such as `v0.2.0` and attach both archives. **Look for updates** compares that tag with the running version, so the tag has to be a plain version number.
+Write the notes in `.github/releases/v0.2.0.md`, then push a tag such as `v0.2.0`. [The release workflow](../.github/workflows/release.yml) tests both systems, builds both archives and publishes them. **Look for updates** compares that tag with the running version, so the tag has to be a plain version number.
+
+The workflow has no certificates, so its archives are unsigned.
 
 ## What works without a certificate
 

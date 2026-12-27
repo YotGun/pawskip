@@ -1,0 +1,111 @@
+# Tests a version tag on both systems, builds both archives and publishes them.
+# It starts with a new tag. After a change to this file it also makes up for a
+# release that is missing for the version in Cargo.toml.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+    branches: [main]
+    paths: [.github/workflows/release.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release
+env:
+  # The versions the archives are tested with.
+  RUST: 1.100.1
+  ZIG: 0.17.1
+  ZIG_SHA256: 75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d
+  ZIGBUILD: 0.24.1
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      needed: ${{ steps.plan.outputs.needed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "$tag" ]; then
+            echo "::error::The tag $GITHUB_REF_NAME does not match $tag in Cargo.toml"
+            exit 1
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --silent
+          needed=true
+          if gh release list --repo "$GITHUB_REPOSITORY" --json tagName --jq '.[].tagName' | grep -qxF "$tag"; then
+            needed=false
+          fi
+          echo "$tag, release needed: $needed"
+          printf 'tag=%s\nneeded=%s\n' "$tag" "$needed" >> "$GITHUB_OUTPUT"
+  windows:
+    needs: plan
+    if: needs.plan.outputs.needed == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ needs.plan.outputs.tag }}
+          persist-credentials: false
+      - run: rustup toolchain install $env:RUST --profile minimal --no-self-update
+      - run: cargo "+$env:RUST" test --release --locked
+  mac:
+    needs: plan
+    if: needs.plan.outputs.needed == 'true'
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ needs.plan.outputs.tag }}
+          persist-credentials: false
+      - name: Tools
+        run: |
+          rustup toolchain install "$RUST" --profile minimal --no-self-update \
+            --target aarch64-apple-darwin,x86_64-apple-darwin,x86_64-pc-windows-gnu
+          rustup default "$RUST"
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o zig.tar.xz "https://ziglang.org/download/$ZIG/zig-aarch64-macos-$ZIG.tar.xz"
+          echo "$ZIG_SHA256  zig.tar.xz" | shasum -a 256 -c -
+          tar -xf zig.tar.xz
+          echo "$RUNNER_TEMP/zig-aarch64-macos-$ZIG" >> "$GITHUB_PATH"
+          cargo install --locked cargo-zigbuild --version "$ZIGBUILD"
+      - run: cargo test --release --locked
+      - run: ./scripts/mac.sh
+      - run: ./scripts/windows.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: archives
+          if-no-files-found: error
+          path: |
+            dist/Pawskip-macOS.zip
+            dist/Pawskip-Windows-x64.zip
+  publish:
+    needs: [plan, windows, mac]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: archives
+          path: archives
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          ls -l archives
+          notes=".github/releases/$TAG.md"
+          if [ -f "$notes" ]; then set -- --notes-file "$notes"; else set -- --generate-notes; fi
+          gh release create "$TAG" archives/Pawskip-macOS.zip archives/Pawskip-Windows-x64.zip \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "Pawskip ${TAG#v}" "$@"
