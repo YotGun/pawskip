@@ -1,6 +1,6 @@
 # Pawskip
 
-A small Rust desktop companion for macOS and Windows 11. A pet chases your pointer, turns to show every side, plays with it, reacts to what you do and naps. The default pet is a fluffy gray brown tabby with a forehead M, white bib and socks, a ringed plume tail and a red bunny ear bowtie bell collar. There are six cats, eight dogs and two bunnies, and the dogs act like dogs.
+A small Rust desktop companion for macOS, Windows 11 and Linux. A pet chases your pointer, turns to show every side, plays with it, reacts to what you do and naps. The default pet is a fluffy gray brown tabby with a forehead M, white bib and socks, a ringed plume tail and a red bunny ear bowtie bell collar. There are six cats, eight dogs and two bunnies, and the dogs act like dogs.
 
 [![Pawskip in under a minute, from choosing a cat, dog or bunny to its reactions and its nap](docs/Showcase.webp)](docs/Pawskip-Showcase.mp4)
 
@@ -14,6 +14,7 @@ Get the latest build from the [releases page](../../releases/latest). Nothing ne
 
 - **Windows 11 x64**. Extract `Pawskip-Windows-x64.zip` and start Pawskip.exe. The build is unsigned, so Windows may warn on the first start. Choose **More info** and then **Run anyway**.
 - **macOS 12 or later on Apple silicon or Intel**. Extract `Pawskip-macOS.zip` and open Pawskip. The app is not notarized, so allow it once under **System Settings, Privacy & Security, Open Anyway**.
+- **Linux on x64 or arm64**. Extract `Pawskip-Linux-x64.tar.gz` or `Pawskip-Linux-arm64.tar.gz`, open a terminal in the folder and run `./pawskip`. From then on it is in your menu of programs. [Linux](#linux) tells what each desktop needs.
 
 <img src="docs/Settings.png" width="360" alt="The Pawskip panel with a playground, cats, dogs and bunnies, hats, collars and cursors">
 
@@ -33,7 +34,7 @@ The [motion study](docs/Chase.mp4) shows the pet in action. Both are drawn by th
 | Change the volume | Meows louder or quieter, and hushes when you mute |
 | Type | Sits up and watches |
 | Point at a link | Tilts its head |
-| Rest just above the taskbar or the Dock | Sits down on its edge |
+| Rest just above the taskbar, the Dock or a panel at the bottom | Sits down on its edge |
 | Shake gently, or stroke the pet | Purrs with little hearts |
 | Shake hard | Spins, drops on its back with spiral eyes and stars, and gets up dizzy |
 | Wait for a busy computer | Sits down with a spinner, where the system shows a busy pointer |
@@ -97,11 +98,11 @@ The panel has three pages.
 
 - **Colors** follow the system, or stay light or dark. Contrast themes and the wish for less motion are always respected.
 - **Start at login** (**Start with Windows**) brings the pet out by itself. Pawskip asks about it once, on the first start, and stays in the background when it starts this way. Nothing needs to be installed.
-- **Pause** hides the pet and restores the normal pointer. **Control + Option + P** on a Mac and **Ctrl + Alt + F9** on Windows do the same from every program, and a switch turns the shortcut off. The menu bar or tray icon has Open, Pause and Quit.
-- **When closed** picks what the X does. **Hide to Dock** (**Hide to tray** on Windows) is the default and keeps the pet running. Click the Dock or tray icon to bring the panel back. **Quit** ends Pawskip right away.
+- **Pause** hides the pet and restores the normal pointer. **Control + Option + P** on a Mac, **Ctrl + Alt + F9** on Windows and **Ctrl + Alt + P** on Linux do the same from every program, and a switch turns the shortcut off. The menu bar or tray icon has Open, Pause and Quit.
+- **When closed** picks what the X does. **Hide to Dock** (**Hide to tray** on Windows and Linux) is the default and keeps the pet running. Click the Dock or tray icon, or start Pawskip again, to bring the panel back. **Quit** ends Pawskip right away.
 - **Check for updates** compares your version with the latest release and links to it. Pawskip never does that by itself.
 
-Everything in the panel works with Tab, the arrow keys and Space, and has a name for VoiceOver and Narrator.
+Everything in the panel works with Tab, the arrow keys and Space, and has a name for VoiceOver, Narrator and Orca.
 
 ## Pointer support
 
@@ -113,14 +114,38 @@ In games the pet and the toy leave shortly after the pointer is hidden, and retu
 
 On Windows a helper process owns the temporary arrow and restores it even if the main process stops unexpectedly. If the helper is stopped, Pawskip brings the arrow back and starts another one. If something ends both at the same moment, the toy stays until Pawskip starts again or you sign out.
 
+## Linux
+
+The program is a single file that needs no library of the system, so it runs on every distribution. All settings, pets and reactions are the same as on Windows and macOS. How close the desktop itself lets the pet come depends on the session.
+
+| Session | The arrow becomes the toy | Clicks, scrolling and typing | Shortcut | Before it works |
+| --- | --- | --- | --- | --- |
+| X11 on any desktop | Yes | Yes | Yes | Nothing |
+| GNOME on Wayland, 40 or later | Yes | Yes, and the direction of scrolling with permission | Yes | One logout and login |
+| KDE Plasma on Wayland | Yes | With permission | Yes | Nothing |
+| sway and Hyprland | Yes | With permission | Yes | Nothing |
+| labwc, COSMIC and niri | No, the toy sits next to the arrow | With permission | Your own | Nothing |
+| Others on Wayland, such as Weston | No, the pet stays in the panel | In the panel | No | Nothing |
+
+- **GNOME** shows the pet through a small extension, which Pawskip writes to your home folder. GNOME only loads new extensions with a login. It has no tray of its own, so start Pawskip again to open the panel.
+- **The permission** lets Pawskip read mice and touchpads, because Wayland tells clicks only to the window under the pointer. It notices typing because something was used that is no mouse, and never learns which key. The panel asks once, and Linux asks for your password. This adds the file `/etc/udev/rules.d/70-pawskip.rules`, which leaves out keyboards. It gives the access to your login, so other programs that you start can read the mouse too. Without it the pet still does everything else. `pawskip --feel` asks again.
+- **The arrow** is hidden with an empty pointer theme on KDE Plasma, sway and Hyprland. A helper process brings yours back when Pawskip ends, also after a crash. Programs that draw an arrow of their own keep it. While something records the screen with the pointer in it, sway may not tell where the pointer is until it changes its shape.
+- **A shortcut of your own** runs `pawskip --pause`.
+- `pawskip --help` lists everything the program understands.
+
+Tested on Ubuntu 26.04 with X11, GNOME 50, Plasma 6.6, sway 1.11, Hyprland 0.53, labwc 0.9 and Weston. Older versions of GNOME, Plasma 5, COSMIC and niri use the same ways in, but nobody has tried them yet. An [issue](../../issues) helps if yours acts up.
+
 ## Privacy
 
 Pawskip collects nothing and has no account. It looks at the place and shape of the pointer, at whether a key was pressed but never at which text you write, and at whether an app fills the display. The settings are one small file on your computer. The only connection goes to GitHub, when you press **Check for updates**.
+
+On KDE Plasma and Hyprland, and sometimes on sway and its relatives, the only way to learn the shape of the pointer is a tiny picture of the spot around it, 52 points wide. Pawskip compares it with your pointer theme in memory and forgets it at once. KDE Plasma allows this because the menu entry of Pawskip asks for it.
 
 ## Uninstall
 
 - **Windows**. Run `Uninstall Pawskip.cmd` from the archive. It ends Pawskip, turns off its start with Windows and deletes its settings. Then delete the folder.
 - **macOS**. Turn off **Start at login**, quit Pawskip, and delete the app and the folder `~/Library/Application Support/Pawskip`.
+- **Linux**. Run `./pawskip --uninstall`. It ends Pawskip and removes its start at login, its menu entry, the GNOME extension, the permission and the settings. It needs your password only if you gave the permission. Then delete the folder.
 
 ## Power
 
@@ -137,6 +162,7 @@ Pawskip is made to stay open all day, on laptops too.
 ```sh
 ./scripts/mac.sh        # dist/Pawskip.app
 ./scripts/windows.sh    # cross build from macOS, needs zig and cargo-zigbuild
+./scripts/linux.sh      # both Linux archives, needs the same on a Mac and musl-gcc on Linux
 cargo test --release    # behavior tests, contact sheets in target/
 cargo test --release -- --ignored   # icons and the motion study, needs ffmpeg
 ```
@@ -157,6 +183,8 @@ On Windows run `scripts/windows.ps1`. [Release.md](docs/Release.md) covers signi
 | `src/watch.rs` | When the pet may be on screen |
 | `native/macos.m`, `src/windows.rs` | Overlay windows and pointer handling |
 | `src/windows/` | Narrator, volume and update check on Windows |
+| `src/linux.rs`, `src/linux/` | X11, Wayland and everything else on Linux |
+| `native/gnome.js`, `native/kwin.js` | The parts that run inside GNOME and KWin |
 
 ## License
 

@@ -1,0 +1,10 @@
+Pawskip, a small pet that chases your pointer.
+
+Start:      open a terminal in this folder and run ./pawskip
+            Later it is in your menu of programs too. Nothing is installed,
+            so keep this folder where it is.
+Panel:      start it again, or click its tray icon
+Pause:      Ctrl + Alt + P, or ./pawskip --pause for a shortcut of your own
+Uninstall:  ./pawskip --uninstall, then delete this folder
+
+More about Linux: https://github.com/YotGun/pawskip#linux

@@ -63,6 +63,7 @@ fn main() {
                 );
             }
         }
-        _ => panic!("Pawskip supports macOS and Windows"),
+        "linux" => {}
+        _ => panic!("Pawskip supports macOS, Windows and Linux"),
     }
 }

@@ -1,15 +1,16 @@
 # Releasing Pawskip
 
-The version lives in `Cargo.toml`. The Mac bundle, the Windows file details and the App page of the panel all read it from there.
+The version lives in `Cargo.toml`. The Mac bundle, the Windows file details, `pawskip --version` and the App page of the panel all read it from there.
 
 ```sh
 cargo test --release
 ./scripts/notices.py     # only after changing dependencies
 ./scripts/mac.sh         # dist/Pawskip-macOS.zip, Apple silicon and Intel
 ./scripts/windows.sh     # dist/Pawskip-Windows-x64.zip
+./scripts/linux.sh       # dist/Pawskip-Linux-x64.tar.gz and dist/Pawskip-Linux-arm64.tar.gz
 ```
 
-Write the notes in `.github/releases/v0.3.0.md`, then push a tag such as `v0.3.0`. [The release workflow](../.github/workflows/release.yml) tests both systems, builds each archive on its own system and publishes them. **Check for updates** compares that tag with the running version, so the tag has to be a plain version number.
+Write the notes in `.github/releases/v0.3.1.md`, then push a tag such as `v0.3.1`. [The release workflow](../.github/workflows/release.yml) tests all three systems, builds each archive on its own system and publishes them. **Check for updates** compares that tag with the running version, so the tag has to be a plain version number.
 
 The workflow has no certificates, so its archives are unsigned.
 
@@ -19,6 +20,8 @@ Everything in the app itself. The archives are complete and only the first start
 
 - macOS blocks the first start until someone allows it under **System Settings, Privacy & Security, Open Anyway**.
 - Windows SmartScreen shows a warning with **More info** and **Run anyway**. The file details show the name and the version, but the publisher is unknown.
+
+- Linux has no such check. The archive keeps the program executable, so it starts right after extracting it.
 
 ## What needs a certificate
 

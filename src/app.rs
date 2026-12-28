@@ -134,11 +134,20 @@ impl App {
             // The system owns this setting. It reports back with command 18.
             Item::Startup => return if self.ui.startup { 5 } else { 4 },
             Item::Yes | Item::Later => {
-                self.settings.asked = true;
+                let first = !std::mem::replace(&mut self.settings.asked, true);
+                let yes = item == Item::Yes;
                 self.ui.focus = Item::Blank;
                 self.ui.hover = Item::Blank;
                 self.ui.dirty = true;
-                return if item == Item::Yes { 4 } else { 0 };
+                return match (first, yes) {
+                    (true, true) => 4,
+                    (true, false) => 0,
+                    // Only the system knows what its own cards are about.
+                    _ => {
+                        self.ui.note = None;
+                        9 - yes as i32
+                    }
+                };
             }
             _ => {}
         }
@@ -154,7 +163,7 @@ impl App {
                     m,
                     self.ui.tab,
                     self.ui.kind(self.settings),
-                    !self.settings.asked,
+                    self.ui.asks(self.settings),
                 );
                 self.ui.dirty |= self.ui.hover != hover;
                 self.ui.hover = hover;
@@ -240,6 +249,7 @@ impl App {
                 }
                 self.ui.startup = old.startup;
                 self.ui.news = old.news;
+                self.ui.note = old.note;
                 self.ui.wishes = self.wishes;
             }
             14 => return (self.chase.squash() * 100.).round() as i32,
@@ -512,8 +522,16 @@ pub unsafe extern "C" fn paw_news(text: *const u8, length: u32) {
         })
     })
 }
+/// Puts a card on top of the panel, or takes it away.
+#[cfg(target_os = "linux")]
+pub fn paw_note(note: Option<ui::Note>) {
+    APP.with_borrow_mut(|a| {
+        a.ui.note = note;
+        a.ui.dirty = true;
+    })
+}
 /// The panel without its playground. Empty unless something changed.
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 #[no_mangle]
 pub extern "C" fn paw_panel(scale: f32, force: bool) -> Frame {
     APP.with_borrow_mut(|a| {
@@ -524,7 +542,7 @@ pub extern "C" fn paw_panel(scale: f32, force: bool) -> Frame {
     })
 }
 /// The playground pet, placed in panel pixels. Empty until a frame is due.
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 #[no_mangle]
 pub extern "C" fn paw_play(scale: f32) -> Frame {
     APP.with_borrow_mut(|a| {
@@ -537,7 +555,7 @@ pub extern "C" fn paw_play(scale: f32) -> Frame {
 }
 /// The playground toy. The position is always set, but there are only pixels
 /// when the picture changed.
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 #[no_mangle]
 pub extern "C" fn paw_ball(scale: f32) -> Frame {
     APP.with_borrow_mut(|a| {
@@ -555,7 +573,7 @@ pub extern "C" fn paw_ball(scale: f32) -> Frame {
 }
 /// The whole panel as one picture, with the area that changed as left, top,
 /// right and bottom pixels.
-#[cfg(windows)]
+#[cfg(not(target_os = "macos"))]
 pub fn panel_page(scale: f32, force: bool) -> Option<(Frame, [i32; 4])> {
     APP.with_borrow_mut(|a| {
         a.ui.dirty |= force;

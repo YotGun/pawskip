@@ -1,4 +1,4 @@
-# Tests a version tag on both systems, builds both archives and publishes them.
+# Tests a version tag on every system, builds all archives and publishes them.
 # It starts with a new tag, and a tag that is pushed again replaces its release.
 # After a change to this file it also makes up for a release that is missing for
 # the version in Cargo.toml.
@@ -47,7 +47,7 @@ jobs:
     if: needs.plan.outputs.needed == 'true'
     strategy:
       matrix:
-        os: [macos-26, windows-latest]
+        os: [macos-26, windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     defaults:
@@ -106,8 +106,40 @@ jobs:
           name: windows
           if-no-files-found: error
           path: dist/Pawskip-Windows-x64.zip
+  linux:
+    needs: plan
+    if: needs.plan.outputs.needed == 'true'
+    strategy:
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ needs.plan.outputs.tag }}
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends musl-tools xvfb xauth
+          rustup toolchain install "$RUST" --profile minimal --no-self-update \
+            --target "$(uname -m)-unknown-linux-musl"
+          rustup default "$RUST"
+      - run: ./scripts/linux.sh
+      - name: Start it once
+        run: |
+          app="$PWD/dist/linux-$(uname -m)/Pawskip/pawskip"
+          if readelf -l "$app" | grep INTERP; then echo "It needs libraries of the system"; exit 1; fi
+          export HOME="$RUNNER_TEMP" XDG_RUNTIME_DIR="$RUNNER_TEMP" APP="$app"
+          xvfb-run -a "$app" --smoke-test
+          xvfb-run -a sh -c '"$APP" & sleep 5; kill -0 $! && "$APP" --quit && wait $!'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-${{ matrix.os }}
+          if-no-files-found: error
+          path: dist/Pawskip-Linux-*.tar.gz
   publish:
-    needs: [plan, test, mac, windows]
+    needs: [plan, test, mac, windows, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -130,4 +162,5 @@ jobs:
             gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes
           fi
           gh release create "$TAG" archives/Pawskip-macOS.zip archives/Pawskip-Windows-x64.zip \
+            archives/Pawskip-Linux-x64.tar.gz archives/Pawskip-Linux-arm64.tar.gz \
             --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "Pawskip ${TAG#v}" "$@"

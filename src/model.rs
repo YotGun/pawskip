@@ -89,10 +89,10 @@ pub const TOY_ORDER: [usize; 8] = [0, 1, 2, 3, 4, 6, 7, 5];
 pub const MOVES: [&str; 2] = ["Follow", "Chase"];
 /// What the X on the panel does.
 pub const CLOSING: [&str; 2] = [
-    if cfg!(windows) {
-        "Hide to tray"
-    } else {
+    if cfg!(target_os = "macos") {
         "Hide to Dock"
+    } else {
+        "Hide to tray"
     },
     "Quit",
 ];
@@ -124,6 +124,9 @@ pub const HABITS: [(&str, &str); 7] = [
         "Pause shortcut",
         if cfg!(windows) {
             "Ctrl + Alt + F9 works in every program"
+        } else if cfg!(target_os = "linux") {
+            // Linux switches to another terminal with the F keys.
+            "Ctrl + Alt + P works in every program"
         } else {
             "Control + Option + P works in every app"
         },
@@ -169,12 +172,17 @@ impl Default for Settings {
 fn location() -> Option<PathBuf> {
     #[cfg(windows)]
     let root = PathBuf::from(std::env::var_os("APPDATA")?);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     let root = PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support");
+    #[cfg(target_os = "linux")]
+    let root = match std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from) {
+        Some(folder) if folder.is_absolute() => folder,
+        _ => PathBuf::from(std::env::var_os("HOME")?).join(".config"),
+    };
     Some(root.join("Pawskip").join("preferences"))
 }
 /// Deletes the settings for good. The folder stays if anything else is in it.
-#[cfg(windows)]
+#[cfg(not(target_os = "macos"))]
 pub fn forget() {
     if let Some(file) = location() {
         let _ = std::fs::remove_file(&file);

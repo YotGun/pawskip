@@ -127,6 +127,58 @@ pub enum News {
     Failed,
 }
 
+/// What some desktops need from the user before the pet can do everything.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[derive(PartialEq, Eq, Clone, Copy, Debug)]
+pub enum Note {
+    /// GNOME loads its extension only with a login.
+    Login,
+    /// Clicks and scrolling need a permission.
+    Mice,
+    /// The desktop tells nobody about the pointer.
+    Blind,
+}
+/// A question on top of the panel: its title, two lines and two answers.
+type Card = (&'static str, [&'static str; 2], [&'static str; 2]);
+const WELCOME: Card = (
+    "Nice to meet you!",
+    [
+        "Should your pet come out by itself",
+        "whenever you start your computer?",
+    ],
+    ["Not now", "Yes, please"],
+);
+impl Note {
+    fn card(self) -> Card {
+        match self {
+            Note::Login => (
+                "One last step",
+                [
+                    "Your pet comes out once you have",
+                    "logged out of GNOME and in again.",
+                ],
+                ["Later", "Log out"],
+            ),
+            Note::Mice => (
+                "May it feel your mouse?",
+                [
+                    "Then it reacts to clicks and scrolling.",
+                    "Linux asks for your password once.",
+                ],
+                ["Not now", "Yes, please"],
+            ),
+            Note::Blind => (
+                "It cannot see your pointer",
+                [
+                    "This desktop keeps that to itself.",
+                    "Your pet can still play in here.",
+                ],
+                ["Okay", "Learn more"],
+            ),
+        }
+    }
+}
+
 #[derive(PartialEq, Eq, Clone, Copy, Debug, Default)]
 pub enum Item {
     #[default]
@@ -262,7 +314,7 @@ pub struct Part {
     pub label: String,
 }
 pub fn parts(ui: &Ui, s: Settings, pause: bool) -> Vec<Part> {
-    items(ui.tab, ui.kind(s), !s.asked)
+    items(ui.tab, ui.kind(s), ui.card(s).is_some())
         .into_iter()
         .map(|(item, b)| {
             let named = |kind: &str, name: &str| format!("{kind}, {name}");
@@ -305,6 +357,12 @@ pub fn parts(ui: &Ui, s: Settings, pause: bool) -> Vec<Part> {
                     false,
                     format!("{}. {}", ui.news.action(), ui.news.line()),
                 ),
+                Item::Yes | Item::Later if s.asked => {
+                    let (title, about, answers) = ui.card(s).unwrap_or(WELCOME);
+                    let answer = answers[(item == Item::Yes) as usize];
+                    let label = format!("{answer}. {title}. {}", about.join(" "));
+                    (Role::Button, false, label)
+                }
                 Item::Yes => (
                     Role::Button,
                     false,
@@ -365,6 +423,7 @@ pub struct Ui {
     pub sliding: bool,
     /// Starts with the computer.
     pub startup: bool,
+    pub note: Option<Note>,
     pub mouse: Pt,
     pub pressed: bool,
     pub tap: bool,
@@ -377,9 +436,9 @@ pub struct Ui {
     nap: pet::Nap,
     toy: Option<((usize, Pose, f32), Pixmap)>,
     motion: Motion,
-    #[cfg(any(windows, test))]
+    #[cfg(any(not(target_os = "macos"), test))]
     page: Option<Pixmap>,
-    #[cfg(any(windows, test))]
+    #[cfg(any(not(target_os = "macos"), test))]
     drawn: [i32; 4],
     woke: f64,
     thumbs: Vec<(Item, Pixmap)>,
@@ -420,12 +479,23 @@ fn wander(t: f32) -> (Pt, bool) {
 }
 
 impl Ui {
+    /// The question that is open. The one of the first start comes first.
+    fn card(&self, s: Settings) -> Option<Card> {
+        if s.asked {
+            self.note.map(Note::card)
+        } else {
+            Some(WELCOME)
+        }
+    }
+    pub fn asks(&self, s: Settings) -> bool {
+        self.card(s).is_some()
+    }
     /// The kind of pet on show.
     pub fn kind(&self, s: Settings) -> usize {
         self.kind.unwrap_or_else(|| kind(s.pet))
     }
     pub fn next(&mut self, backward: bool, s: Settings) {
-        let buttons: Vec<_> = items(self.tab, self.kind(s), !s.asked)
+        let buttons: Vec<_> = items(self.tab, self.kind(s), self.card(s).is_some())
             .into_iter()
             .map(|v| v.0)
             .collect();
@@ -573,7 +643,7 @@ impl Ui {
     }
     /// Flattens the panel into one picture for systems without layers.
     /// Returns the area that changed as left, top, right and bottom pixels.
-    #[cfg(any(windows, test))]
+    #[cfg(any(not(target_os = "macos"), test))]
     pub fn compose(
         &mut self,
         s: Settings,
@@ -786,7 +856,6 @@ fn panel(p: &mut Canvas, s: Settings, pause: bool, ui: &Ui) {
         }
     }
 
-    let ask = !s.asked;
     for (item, b) in controls(ui.tab, ui.kind(s)) {
         let hover = ui.hover == item;
         let Box2(x, y, w, h) = b;
@@ -881,8 +950,8 @@ fn panel(p: &mut Canvas, s: Settings, pause: bool, ui: &Ui) {
             ring(p, t, b);
         }
     }
-    if ask {
-        question(p, t, ui);
+    if let Some(card) = ui.card(s) {
+        question(p, t, ui, card);
     }
 }
 fn ring(p: &mut Canvas, t: &Theme, Box2(x, y, w, h): Box2) {
@@ -898,28 +967,21 @@ fn switch(p: &mut Canvas, t: &Theme, y: f32, on: bool, hover: bool) {
     p.rect(420., y, 38., 22., 11., fill);
     p.dot(if on { 447. } else { 431. }, y + 11., 8., t.card);
 }
-/// Asked once, on the first start.
-fn question(p: &mut Canvas, t: &Theme, ui: &Ui) {
+fn question(p: &mut Canvas, t: &Theme, ui: &Ui, (title, about, answers): Card) {
     p.rect(1.2, 276., W - 2.4, H - 277.2, 26., t.veil);
     let Box2(x, y, w, h) = CARD_BOX;
     p.rect(x, y, w, h, 26., t.brown);
     p.rect(x + 2.6, y + 2.6, w - 5.2, h - 5.2, 23.4, t.card);
     p.paw(x + w * 0.5, y + 41., 0.95, t.rose);
     let mid = x + w * 0.5;
-    p.text(mid, y + 90., 25., "Nice to meet you!", t.cocoa, true, 0.5);
-    for (i, line) in [
-        "Should your pet come out by itself",
-        "whenever you start your computer?",
-    ]
-    .iter()
-    .enumerate()
-    {
+    p.text(mid, y + 90., 25., title, t.cocoa, true, 0.5);
+    for (i, line) in about.iter().enumerate() {
         let y = y + 117. + 21. * i as f32;
         p.text(mid, y, 16.5, line, t.muted, false, 0.5);
     }
     for (item, b, label) in [
-        (Item::Later, LATER, "Not now"),
-        (Item::Yes, YES, "Yes, please"),
+        (Item::Later, LATER, answers[0]),
+        (Item::Yes, YES, answers[1]),
     ] {
         let (yes, hover) = (item == Item::Yes, ui.hover == item);
         if yes {
@@ -1006,15 +1068,28 @@ mod tests {
                 .save_png(format!("target/panel{i}.png"))
                 .unwrap();
         }
+        for (i, note) in [Note::Login, Note::Mice, Note::Blind]
+            .into_iter()
+            .enumerate()
+        {
+            (ui.dirty, ui.note) = (true, Some(note));
+            ui.compose(base, false, 50. + i as f64, 2.)
+                .unwrap()
+                .0
+                .save_png(format!("target/note{i}.png"))
+                .unwrap();
+        }
     }
     #[test]
     fn everything_has_a_name() {
         let mut ui = Ui::default();
-        for asked in [false, true] {
+        let notes = [None, Some(Note::Login), Some(Note::Mice), Some(Note::Blind)];
+        for (asked, note) in notes.map(|n| (true, n)).into_iter().chain([(false, None)]) {
             let s = Settings {
                 asked,
                 ..Settings::default()
             };
+            ui.note = note;
             for tab in 0..PAGES.len() {
                 ui.tab = tab;
                 let all = parts(&ui, s, false);

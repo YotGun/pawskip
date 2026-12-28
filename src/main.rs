@@ -6,6 +6,8 @@ mod draw;
 mod figure;
 #[cfg(test)]
 mod icons;
+#[cfg(target_os = "linux")]
+mod linux;
 mod model;
 mod pet;
 #[cfg(test)]
@@ -29,4 +31,6 @@ fn main() {
     }
     #[cfg(windows)]
     windows::run();
+    #[cfg(target_os = "linux")]
+    linux::run();
 }
