@@ -1,6 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod app;
 mod coat;
+mod dog;
 mod draw;
 mod figure;
 #[cfg(test)]
@@ -10,7 +11,7 @@ mod pet;
 #[cfg(test)]
 mod preview;
 mod rig;
-mod sound;
+
 mod toys;
 mod ui;
 mod watch;

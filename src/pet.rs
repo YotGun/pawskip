@@ -1,9 +1,10 @@
 //! Composes the figure with the small hand drawn marks around it.
 use crate::{
     coat::{Look, Mat},
+    dog,
     draw::Canvas,
     figure::{self, Act},
-    model::{bunny, smooth, Say, Settings},
+    model::{bunny, dog as is_dog, smooth, Say, Settings},
     rig::{self, Frame3, Rot, OUTLINE, TILT, V},
     wear,
 };
@@ -84,7 +85,7 @@ pub fn napping(
 fn body(pix: &mut Pixmap, s: Settings, a: &Act, foot: (f32, f32), k: f32) -> Top {
     let (scene, look) = figure::build(s, a);
     rig::render(&scene, &look, pix, foot, k, OUTLINE);
-    if !bunny(s.pet) {
+    if !bunny(s.pet) && !is_dog(s.pet) {
         let mut c = Canvas::new(pix, 1.);
         c.t = Transform::from_translate(foot.0, foot.1).pre_scale(k, k);
         whiskers(&mut c, s, a, look.head);
@@ -159,6 +160,21 @@ fn moods(pix: &mut Pixmap, s: Settings, a: &Act, top: Top, foot: (f32, f32), k: 
             c.dot(at.0, at.1, r, tint(dust * 0.9, 0xe9dccb));
         }
     }
+    if a.dig > 0.05 && is_dog(s.pet) {
+        // Dirt flies out between the hind legs.
+        let (x, y) = (-a.yaw.sin(), -a.yaw.cos() * TILT.sin());
+        for i in 0..6 {
+            let u = (a.t * 2.7 + i as f32 / 6.).fract();
+            let aside = [-5., 3., -1., 6., -3., 1.][i];
+            let out = 12. + 40. * u;
+            let up = 26. * (u * std::f32::consts::PI).sin();
+            let at = (x * out - y * aside, y * out + x * aside * 0.5 - up - 3.);
+            let fade = a.dig * smooth(u * 5.) * (1. - smooth((u - 0.7) * 3.3));
+            let r = 1.7 + (i % 3) as f32 * 0.6;
+            c.dot(at.0, at.1, r + 1., tint(fade, RIM));
+            c.dot(at.0, at.1, r, tint(fade, 0x9a7354));
+        }
+    }
     if a.dizzy > 0. && (a.tumble == 0. || a.tumble < 0.72) {
         // Stars circle above the head.
         for i in 0..4 {
@@ -186,9 +202,9 @@ fn moods(pix: &mut Pixmap, s: Settings, a: &Act, top: Top, foot: (f32, f32), k: 
             h.line(d, 5., tint(fade, RIM));
             h.shape(d, tint(fade, 0xe8808c));
         }
-        // Buzzing lines on both sides.
+        // Buzzing lines on both sides. Dogs do not purr.
         let j = (a.t * 38.).sin();
-        for side in [-1., 1.] {
+        for side in [-1., 1.].into_iter().filter(|_| !is_dog(s.pet)) {
             for (n, w) in [(0., 6.5), (1., 9.)] {
                 let x = side * (36. + 5. * n + 0.8 * j);
                 let d = format!("M{x} {} Q{} -24 {x} {}", -24. - w, x + side * 3.4, -24. + w);
@@ -200,7 +216,7 @@ fn moods(pix: &mut Pixmap, s: Settings, a: &Act, top: Top, foot: (f32, f32), k: 
         let t = 1.3 - a.meow;
         let pop = smooth(t / 0.13) * (1. - smooth((t - 1.15) / 0.13));
         if pop > 0.02 {
-            let side = if a.yaw < 0. { -1. } else { 1. };
+            let side = (a.yaw.sin() * 6.).clamp(-1., 1.);
             let wag = 1. + 0.05 * (a.t * 22.).sin();
             let mut b = c.at(head.0 + side * 8., head.1 - 41. - clear, pop * wag);
             for (grow, ink) in [(1.7, MARK), (0., RIM)] {
@@ -209,6 +225,14 @@ fn moods(pix: &mut Pixmap, s: Settings, a: &Act, top: Top, foot: (f32, f32), k: 
                 b.ellipse(0., 0., 24. + grow, 11.5 + grow, ink);
             }
             let (word, size) = match (a.say, bunny(s.pet)) {
+                (Say::Hush, _) if is_dog(s.pet) => {
+                    speaker(&mut b);
+                    ("", 0.)
+                }
+                (say, _) if dog::howling(s.pet, say) => ("Awoo!", 14.),
+                (Say::Chirp, _) if is_dog(s.pet) => ("Arf!", 14.5),
+                (Say::Small, _) if is_dog(s.pet) => ("wuf", 12.),
+                (_, _) if is_dog(s.pet) => ("Woof!", 14.),
                 (Say::Meow, false) => ("Meow!", 14.5),
                 (Say::Meow, true) => ("Squeak!", 11.5),
                 (Say::Chirp, false) => ("Mrrp!", 14.5),
@@ -224,16 +248,7 @@ fn moods(pix: &mut Pixmap, s: Settings, a: &Act, top: Top, foot: (f32, f32), k: 
                     ("", 0.)
                 }
                 (Say::Hush, _) => {
-                    // A speaker that is switched off.
-                    b.shape(
-                        "M-12-3 L-7.500-3 L-2-7.500 L-2 7.500 L-7.500 3 L-12 3Z",
-                        MARK,
-                    );
-                    b.line(
-                        "M3.500-3.500 L10.500 3.500 M10.500-3.500 L3.500 3.500",
-                        2.6,
-                        MARK,
-                    );
+                    speaker(&mut b);
                     ("", 0.)
                 }
             };
@@ -252,6 +267,18 @@ fn moods(pix: &mut Pixmap, s: Settings, a: &Act, top: Top, foot: (f32, f32), k: 
             c.dot(x, y, 1.6, tint(a.load * f, MARK));
         }
     }
+}
+/// A speaker that is switched off.
+fn speaker(b: &mut Canvas) {
+    b.shape(
+        "M-12-3 L-7.500-3 L-2-7.500 L-2 7.500 L-7.500 3 L-12 3Z",
+        MARK,
+    );
+    b.line(
+        "M3.500-3.500 L10.500 3.500 M10.500-3.500 L3.500 3.500",
+        2.6,
+        MARK,
+    );
 }
 fn marks(pix: &mut Pixmap, a: &Act, top: Top, foot: (f32, f32), k: f32) {
     let mut c = Canvas::new(pix, 1.);
@@ -312,7 +339,9 @@ pub fn portrait(pix: &mut Pixmap, s: Settings, center: (f32, f32), k: f32) {
         ..Act::default()
     };
     let (mut scene, look) = figure::build(s, &a);
-    scene.blobs.retain(|b| b.group == 1 || b.group >= 10);
+    scene
+        .blobs
+        .retain(|b| matches!(b.group, 1 | dog::SNOUT) || b.group >= 10);
     let tall = if bunny(s.pet) { 1.12 } else { 1. };
     icon(pix, &scene, look, center, (54. * k, 50. * k * tall), 3.);
 }
@@ -370,9 +399,11 @@ pub fn hat_icon(pix: &mut Pixmap, kind: usize, mid: (f32, f32), scale: f32) {
 }
 pub fn collar_icon(pix: &mut Pixmap, kind: usize, mid: (f32, f32), scale: f32) {
     let mut scene = rig::Scene::default();
-    let root = front();
+    // Held up high, so that long tags hang freely.
+    let mut root = front();
+    root.o = root.o + V(0., 24., 0.);
     let head = Frame3 {
-        o: V(0., 22., 6.),
+        o: root.o + V(0., 22., 6.),
         ..root
     };
     wear::collar(
@@ -386,5 +417,10 @@ pub fn collar_icon(pix: &mut Pixmap, kind: usize, mid: (f32, f32), scale: f32) {
         head,
         &Act::default(),
     );
-    icon(pix, &scene, PLAIN, mid, (44. * scale, 32. * scale), 0.);
+    let tall = if kind == crate::model::LATTE {
+        34.
+    } else {
+        32.
+    };
+    icon(pix, &scene, PLAIN, mid, (44. * scale, tall * scale), 0.);
 }

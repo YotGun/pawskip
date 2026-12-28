@@ -1,7 +1,6 @@
 use crate::{
-    model::*,
+    model::{self, *},
     pet,
-    sound::{self, Sound},
     toys::{self, Motion, Pose},
     ui::{self, Item, News, Ui, Wishes},
     watch::Watch,
@@ -36,16 +35,8 @@ struct App {
     saver: u8,
     wishes: Wishes,
     ledge: Option<f32>,
-    /// A sound that waits to be played, and when the last ones were.
-    sound: Option<Sound>,
-    heard: (bool, bool, bool),
-    purred: f64,
-    rang: f64,
-}
-/// How the pet looked a moment ago, to notice what is new.
-fn cues(a: &crate::figure::Act) -> (bool, bool, bool) {
-    let hop = a.tap < 0.15 || a.startle < 0.15 || a.brake > 0.5 || a.tumble > 0.8;
-    (a.meow > 0.9, a.love > 0.6, hop)
+    /// The pet is not on screen, so it misses what goes on.
+    away: bool,
 }
 /// The version in `"tag_name": "v1.2.3"`, or in plain digits.
 fn version(text: &str) -> Option<(u16, u16, u16)> {
@@ -68,10 +59,7 @@ impl App {
             pet_time: -1.,
             wishes: Wishes::default(),
             ledge: None,
-            sound: None,
-            heard: (false, false, false),
-            purred: -9.,
-            rang: -9.,
+            away: true,
             pet: None,
             nap: None,
             toy: None,
@@ -118,13 +106,24 @@ impl App {
                     }
                 }
             }
-            Item::Pet(i) => self.settings.pet = i,
+            Item::Kind(i) => self.ui.kind = Some(i),
+            Item::Pet(i) => {
+                // The white husky brings its own collar in place of the
+                // usual one, and takes it along when it leaves.
+                let own = |pet: usize| if pet == WHITE_HUSKY { LATTE } else { BOWTIE };
+                if self.settings.pet != i && self.settings.collar == own(self.settings.pet) {
+                    self.settings.collar = own(i);
+                }
+                self.settings.pet = i;
+                self.ui.kind = None;
+            }
             Item::Hat(i) => self.settings.hat = i,
             Item::Toy(i) => self.settings.toy = i,
             Item::Closing(i) => self.settings.quit = i == 1,
             Item::Moves(i) => self.settings.chase = i == 1,
             Item::Preview => {
                 self.ui.tap = true;
+                self.ui.touched = true;
                 self.ui.pressed = !keyboard;
                 return 0;
             }
@@ -151,7 +150,12 @@ impl App {
         let mut action = 0;
         match kind {
             0..=2 => {
-                let hover = ui::hit(m, self.ui.tab, !self.settings.asked);
+                let hover = ui::hit(
+                    m,
+                    self.ui.tab,
+                    self.ui.kind(self.settings),
+                    !self.settings.asked,
+                );
                 self.ui.dirty |= self.ui.hover != hover;
                 self.ui.hover = hover;
                 // Any movement over the panel wakes its playground.
@@ -173,8 +177,8 @@ impl App {
                     }
                 }
             }
-            3 => self.ui.next(false, !self.settings.asked),
-            4 => self.ui.next(true, !self.settings.asked),
+            3 => self.ui.next(false, self.settings),
+            4 => self.ui.next(true, self.settings),
             5 => action = self.activate(self.ui.focus, true),
             6 | 7 => {
                 let d = if kind == 6 { -1 } else { 1 };
@@ -185,7 +189,8 @@ impl App {
                     order[shift(at, order.len())]
                 };
                 self.ui.focus = match self.ui.focus {
-                    Item::Pet(i) => Item::Pet(along(i, &PET_ORDER)),
+                    Item::Pet(i) => Item::Pet(along(i, KINDS[model::kind(i)].1)),
+                    Item::Kind(i) => Item::Kind(shift(i, KINDS.len())),
                     Item::Hat(i) => Item::Hat(shift(i, HATS.len())),
                     Item::Collar(i) => Item::Collar(shift(i, COLLARS.len())),
                     Item::Page(i) => Item::Page(shift(i, ui::PAGES.len())),
@@ -204,6 +209,7 @@ impl App {
                 if matches!(
                     self.ui.focus,
                     Item::Pet(_)
+                        | Item::Kind(_)
                         | Item::Hat(_)
                         | Item::Collar(_)
                         | Item::Page(_)
@@ -224,11 +230,14 @@ impl App {
             11 => return self.settings.toy as i32,
             // The overlay was hidden. The pet stays where it is, so it never
             // jumps when it comes back.
-            12 => self.redraw_pet = true,
+            12 => (self.redraw_pet, self.away) = (true, true),
             13 => {
                 // Closing the panel releases its full resolution buffers while
                 // the small desktop overlay keeps running.
                 let old = std::mem::take(&mut self.ui);
+                if old.sliding {
+                    self.settings.save();
+                }
                 self.ui.startup = old.startup;
                 self.ui.news = old.news;
                 self.ui.wishes = self.wishes;
@@ -246,6 +255,7 @@ impl App {
                 self.ui.dirty |= self.ui.startup != (m.0 > 0.);
                 self.ui.startup = m.0 > 0.;
             }
+            19 | 20 if self.away => {}
             19 => self.chase.scroll(m.0, m.1),
             20 => self.chase.meow(m.0 as i32),
             21 => return self.ui.asleep() as i32 + self.ui.deep() as i32,
@@ -311,33 +321,9 @@ impl App {
     fn parts(&self) -> Vec<ui::Part> {
         ui::parts(&self.ui, self.settings, self.paused)
     }
-    /// Picks a sound for what just began.
-    fn listen(&mut self, now: f64) {
-        // Volume changes arrive between two frames, so the last frame counts.
-        let is = cues(&self.chase.act);
-        let was = std::mem::replace(&mut self.heard, is);
-        if !self.settings.on[SOUNDS] {
-            return;
-        }
-        if is.0 && !was.0 {
-            self.sound = match (self.chase.act.say, bunny(self.settings.pet)) {
-                (Say::Hush, _) => None,
-                (_, true) => Some(Sound::Squeak),
-                (Say::Meow, _) => Some(Sound::Meow),
-                (Say::Small, _) => Some(Sound::Mew),
-                _ => Some(Sound::Chirp),
-            };
-        } else if is.1 && now - self.purred > 1.6 && !bunny(self.settings.pet) {
-            self.purred = now;
-            self.sound = Some(Sound::Purr);
-        } else if is.2 && !was.2 && matches!(self.settings.collar, 1..=3) && now - self.rang > 0.35
-        {
-            self.rang = now;
-            self.sound = Some(Sound::Bell);
-        }
-    }
     fn companion(&mut self, mouse: Pt, screen: Pt, scale: f32, buttons: u8, look: i32) -> Frame {
         let (down, precision) = (buttons != 0, look & 1 != 0);
+        self.away = false;
         let now = self.now();
         let dt = (now - self.pet_time).min(1.) as f32;
         let crossed = self.chase.crossing();
@@ -380,7 +366,7 @@ impl App {
 
         let push = self.chase.push();
         self.chase.step(dt, mouse, screen, sz, down, precision);
-        self.listen(now);
+
         let shift = if crossed { Pt::default() } else { mouse - from };
         let shift = shift + (self.chase.push() - push);
         self.easy = same && self.chase.calm();
@@ -526,23 +512,6 @@ pub unsafe extern "C" fn paw_news(text: *const u8, length: u32) {
         })
     })
 }
-/// The wave file of a sound that should start now. Empty most of the time.
-/// It stays in memory, because the system plays it in the background.
-#[no_mangle]
-pub extern "C" fn paw_sound(length: &mut u32) -> *const u8 {
-    thread_local! {static WAVES: RefCell<[Vec<u8>; sound::ALL.len()]> = RefCell::default();}
-    let Some(kind) = APP.with_borrow_mut(|a| a.sound.take()) else {
-        return ptr::null();
-    };
-    WAVES.with_borrow_mut(|all| {
-        let wave = &mut all[kind as usize];
-        if wave.is_empty() {
-            *wave = sound::wave(kind);
-        }
-        *length = wave.len() as u32;
-        wave.as_ptr()
-    })
-}
 /// The panel without its playground. Empty unless something changed.
 #[cfg(not(windows))]
 #[no_mangle]
@@ -672,6 +641,20 @@ mod tests {
         assert_eq!(a.settings.hat, 0);
     }
     #[test]
+    fn the_white_husky_brings_its_collar() {
+        let mut a = App::new(Settings::default());
+        a.activate(Item::Kind(1), false);
+        assert_eq!((a.settings.pet, a.ui.kind(a.settings)), (0, 1));
+        a.activate(Item::Pet(WHITE_HUSKY), false);
+        assert_eq!(a.settings.collar, LATTE);
+        a.activate(Item::Pet(WHITE_HUSKY + 1), false);
+        assert_eq!(a.settings.collar, BOWTIE);
+        // Any other choice stays.
+        a.activate(Item::Collar(0), false);
+        a.activate(Item::Pet(WHITE_HUSKY), false);
+        assert_eq!(a.settings.collar, 0);
+    }
+    #[test]
     fn pause_and_close_keep_wardrobe_settings() {
         let mut a = App::new(Settings {
             hat: 3,
@@ -762,21 +745,6 @@ mod tests {
         assert_eq!(a.input(25, find(&a, "Close")), 2);
         assert_eq!(a.input(25, Pt(99., 0.)), 0);
     }
-    #[test]
-    fn it_only_makes_sounds_when_told() {
-        for on in [false, true] {
-            let mut s = Settings::default();
-            s.on[SOUNDS] = on;
-            let mut a = App::new(s);
-            a.started = Instant::now() - std::time::Duration::from_secs(5);
-            a.companion(Pt(300., 300.), Pt(900., 700.), 1., 0, 0);
-            a.input(20, Pt(1., 0.));
-            a.pet_time -= 0.1;
-            a.companion(Pt(301., 300.), Pt(900., 700.), 1., 0, 0);
-            assert_eq!(a.sound, on.then_some(Sound::Meow));
-        }
-    }
-
     #[test]
     fn pointer_frames_have_a_visible_hotspot() {
         for n in (0..TOYS.len()).filter(|n| *n != SYSTEM) {

@@ -137,6 +137,8 @@ pub enum Item {
     Preview,
     Page(usize),
     Collar(usize),
+    /// Cats, dogs or bunnies.
+    Kind(usize),
     Pet(usize),
     Hat(usize),
     Toy(usize),
@@ -183,26 +185,30 @@ fn side(i: usize, num: usize, y: f32) -> Box2 {
 fn row(y: f32) -> Box2 {
     Box2(EDGE, y, INNER, 44.)
 }
-fn items(tab: usize, ask: bool) -> Vec<(Item, Box2)> {
+fn items(tab: usize, kind: usize, ask: bool) -> Vec<(Item, Box2)> {
     if ask {
         // While the question is open, only its answers and the X work.
         return vec![(Item::Later, LATER), (Item::Yes, YES), (Item::Close, CLOSE)];
     }
-    controls(tab)
+    controls(tab, kind)
 }
 /// Everything on a page, in the order of the Tab key. The X comes last, so
 /// nobody closes the panel by accident.
-fn controls(tab: usize) -> Vec<(Item, Box2)> {
+fn controls(tab: usize, kind: usize) -> Vec<(Item, Box2)> {
     use Item::*;
     let mut v = vec![(Pause, PAUSE), (Preview, SCENE)];
     v.extend((0..PAGES.len()).map(|i| (Page(i), cell(i, PAGES.len(), 281., 34.))));
     match tab {
         0 => {
             v.extend(
-                PET_ORDER
-                    .iter()
+                (0..KINDS.len()).map(|i| (Kind(i), Box2(128. + 70. * i as f32, 322., 64., 25.))),
+            );
+            // Small groups leave some room, so that all pictures match.
+            let pets = KINDS[kind].1;
+            v.extend(
+                pets.iter()
                     .enumerate()
-                    .map(|(n, i)| (Pet(*i), cell(n, PETS.len(), 351., 54.))),
+                    .map(|(n, i)| (Pet(*i), cell(n, pets.len().max(6), 351., 54.))),
             );
             v.extend(
                 (0..HATS.len()).map(|i| (Hat(i), cell(i % 6, 6, 441. + 49. * (i / 6) as f32, 43.))),
@@ -231,8 +237,8 @@ fn controls(tab: usize) -> Vec<(Item, Box2)> {
     v.push((Close, CLOSE));
     v
 }
-pub fn hit(m: Pt, tab: usize, ask: bool) -> Item {
-    items(tab, ask)
+pub fn hit(m: Pt, tab: usize, kind: usize, ask: bool) -> Item {
+    items(tab, kind, ask)
         .into_iter()
         .find_map(|(item, b)| b.contains(m).then_some(item))
         .unwrap_or(if m.1 < 65. { Item::Drag } else { Item::Blank })
@@ -256,7 +262,7 @@ pub struct Part {
     pub label: String,
 }
 pub fn parts(ui: &Ui, s: Settings, pause: bool) -> Vec<Part> {
-    items(ui.tab, !s.asked)
+    items(ui.tab, ui.kind(s), !s.asked)
         .into_iter()
         .map(|(item, b)| {
             let named = |kind: &str, name: &str| format!("{kind}, {name}");
@@ -272,6 +278,7 @@ pub fn parts(ui: &Ui, s: Settings, pause: bool) -> Vec<Part> {
                 ),
                 Item::Page(i) => (Role::Radio, i == ui.tab, named("Page", PAGES[i])),
                 Item::Collar(i) => (Role::Radio, i == s.collar, named("Collar", COLLARS[i])),
+                Item::Kind(i) => (Role::Radio, i == ui.kind(s), named("Show", KINDS[i].0)),
                 Item::Pet(i) => (Role::Radio, i == s.pet, named("Companion", PETS[i])),
                 Item::Hat(i) => (Role::Radio, i == s.hat, named("Headwear", HATS[i])),
                 Item::Toy(i) => (Role::Radio, i == s.toy, named("Cursor", TOYS[i])),
@@ -350,6 +357,8 @@ pub struct Ui {
     pub focus: Item,
     /// The page that is open.
     pub tab: usize,
+    /// Another kind of pet to look at than the one that is out.
+    pub kind: Option<usize>,
     pub news: News,
     pub wishes: Wishes,
     /// The size slider is being dragged.
@@ -411,8 +420,15 @@ fn wander(t: f32) -> (Pt, bool) {
 }
 
 impl Ui {
-    pub fn next(&mut self, backward: bool, ask: bool) {
-        let buttons: Vec<_> = items(self.tab, ask).into_iter().map(|v| v.0).collect();
+    /// The kind of pet on show.
+    pub fn kind(&self, s: Settings) -> usize {
+        self.kind.unwrap_or_else(|| kind(s.pet))
+    }
+    pub fn next(&mut self, backward: bool, s: Settings) {
+        let buttons: Vec<_> = items(self.tab, self.kind(s), !s.asked)
+            .into_iter()
+            .map(|v| v.0)
+            .collect();
         let n = buttons.len();
         let index = buttons.iter().position(|x| *x == self.focus);
         self.focus = buttons[if backward {
@@ -492,6 +508,8 @@ impl Ui {
             } else {
                 wander((t - self.woke) as f32)
             };
+            // The keyboard and screen readers can play from anywhere.
+            let tap = tap || self.tap;
             self.tap = false;
             // Glide between the pointer and the demo path without a jump.
             let far = (goal - self.ball).len();
@@ -624,8 +642,13 @@ fn thumbs(scale: f32) -> Vec<(Item, Pixmap)> {
         collar: 0,
         ..Settings::default()
     };
-    controls(0)
+    let pets = (1..KINDS.len()).flat_map(|i| {
+        let all = controls(0, i).into_iter();
+        all.filter(|v| matches!(v.0, Item::Pet(_)))
+    });
+    controls(0, 0)
         .into_iter()
+        .chain(pets)
         .filter_map(|(item, b)| {
             if !matches!(item, Item::Pet(_))
                 && !matches!(item, Item::Hat(i) | Item::Collar(i) if i > 0)
@@ -764,7 +787,7 @@ fn panel(p: &mut Canvas, s: Settings, pause: bool, ui: &Ui) {
     }
 
     let ask = !s.asked;
-    for (item, b) in controls(ui.tab) {
+    for (item, b) in controls(ui.tab, ui.kind(s)) {
         let hover = ui.hover == item;
         let Box2(x, y, w, h) = b;
         let cx = b.center();
@@ -798,6 +821,10 @@ fn panel(p: &mut Canvas, s: Settings, pause: bool, ui: &Ui) {
                 }
                 let ink = if sel { t.paper } else { t.cocoa };
                 p.text(cx, y + 22.5, 15.5, PAGES[i], ink, true, 0.5);
+            }
+            Item::Kind(i) => {
+                option(p, t, b, i == ui.kind(s), hover);
+                p.text(cx, y + 17.5, 14., KINDS[i].0, t.cocoa, true, 0.5);
             }
             Item::Pet(i) => option(p, t, b, i == s.pet, hover),
             Item::Hat(i) | Item::Collar(i) => {
@@ -948,6 +975,11 @@ mod tests {
             chase: false,
             ..base
         };
+        let dog = Settings {
+            pet: WHITE_HUSKY,
+            collar: LATTE,
+            ..base
+        };
         for (i, (s, tab, wishes)) in [
             (base, 0, Wishes::default()),
             (white, 0, night),
@@ -957,6 +989,8 @@ mod tests {
             (base, 2, night),
             (base, 0, bold),
             (Settings::default(), 0, Wishes::default()),
+            (dog, 0, Wishes::default()),
+            (dog, 0, night),
         ]
         .into_iter()
         .enumerate()
@@ -991,7 +1025,7 @@ mod tests {
                 // Tab reaches everything once and the X at the very end.
                 ui.focus = Item::Blank;
                 for p in &all {
-                    ui.next(false, !asked);
+                    ui.next(false, s);
                     assert_eq!(ui.focus, p.item);
                 }
                 assert_eq!(ui.focus, Item::Close);
@@ -1054,10 +1088,17 @@ mod tests {
     }
     #[test]
     fn controls_match_art() {
-        for (tab, ask) in [(0, false), (1, false), (2, false), (0, true)] {
-            let all = items(tab, ask);
+        for (tab, kind, ask) in [
+            (0, 0, false),
+            (0, 1, false),
+            (0, 2, false),
+            (1, 0, false),
+            (2, 0, false),
+            (0, 0, true),
+        ] {
+            let all = items(tab, kind, ask);
             for (item, b) in &all {
-                assert_eq!(hit(Pt(b.center(), b.1 + b.3 * 0.5), tab, ask), *item);
+                assert_eq!(hit(Pt(b.center(), b.1 + b.3 * 0.5), tab, kind, ask), *item);
                 assert!(b.0 >= 0. && b.0 + b.2 <= W && b.1 + b.3 <= H);
                 // Nothing lies on top of something else.
                 for (other, o) in &all {

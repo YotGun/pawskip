@@ -2,7 +2,7 @@
 use crate::{
     coat::Mat,
     figure::Act,
-    model::{bunny, smooth, Settings},
+    model::{bunny, smooth, Settings, LATTE},
     rig::*,
 };
 use std::f32::consts::{PI, TAU};
@@ -37,12 +37,19 @@ pub fn collar(sc: &mut Scene, s: Settings, root: Frame3, chest: V, head: Frame3,
     let c = chest.mix(head.o, 0.47);
     // Follow half of the head's turn, like a loose collar would.
     let fwd = (root.m.2 + head.m.2 * 0.7).unit();
-    let x = up.cross(fwd).unit();
+    // The way to the right survives a neck that points straight ahead.
+    let side = root.m.0 + head.m.0 * 0.7;
+    let x = (side - up * side.dot(up)).unit();
     let ring = Frame3 {
         o: c,
         m: Rot(x, up, x.cross(up)),
     };
+    // Whatever hangs from it stays level.
+    let level = V(fwd.2, 0., -fwd.0).unit();
     let r = if bunny { 11.2 } else { 12.4 };
+    if s.collar == LATTE {
+        return latte(sc, ring, r, level, a);
+    }
     if s.collar == 5 {
         // Two tones of pearl, so that they read as single beads.
         for i in 0..24 {
@@ -93,14 +100,24 @@ pub fn collar(sc: &mut Scene, s: Settings, root: Frame3, chest: V, head: Frame3,
     let sway = a.sway.1 * 0.9
         + (a.phase * 2.).sin() * 0.10 * a.run.max(a.walk * 0.5)
         + (a.t * 2.3).sin() * 0.02;
-    let front = Frame3 {
+    let mut front = Frame3 {
         o: ring.at(V(0., -1.2, r + 1.2)),
-        m: Rot(x, V(0., 1., 0.), x.cross(V(0., 1., 0.))),
+        m: Rot(level, V(0., 1., 0.), level.cross(V(0., 1., 0.))),
     }
     .sub(
         V(0., 0., 0.),
         Rot::z(sway).then(Rot::x(-0.42 + a.sway.0 * 0.7 - a.sway.2 * 0.05)),
     );
+    // Close to the floor, as in a nap, it spreads out there instead of
+    // hanging through it.
+    let long = match s.collar {
+        3 => 10.5,
+        4 => 15.,
+        _ => 12.5,
+    };
+    front.o.1 = front.o.1.max(1.5);
+    let room = ((front.o.1 - 1.5) / long).clamp(0., 1.);
+    let front = front.sub(V(0., 0., 0.), Rot::x(-(room.acos() - 0.42).max(0.)));
     let flap = 0.10 * (a.phase * 2.).cos() * a.run + a.sway.2 * 0.05;
     if s.collar == 4 {
         // A kerchief that hangs down in one point.
@@ -174,6 +191,94 @@ pub fn collar(sc: &mut Scene, s: Settings, root: Frame3, chest: V, head: Frame3,
     );
     let charm = swing.sub(V(2.3, -6.6, 0.9), Rot::z(0.2));
     sc.blob(charm, V(0., 0., 0.), V(2., 3.2, 0.8), Mat::Koban, BELL);
+}
+
+/// A plain red band with a big steel ring, two thin split rings and a coffee
+/// cup in a metal frame. After the collar of a real white husky.
+/// How far it hangs down.
+const TAG: f32 = 19.;
+fn latte(sc: &mut Scene, ring: Frame3, r: f32, level: V, a: &Act) {
+    let (red, dark) = (Mat::Solid(0xb52a40), Mat::Solid(0x3a2b30));
+    for i in 0..36 {
+        let t = i as f32 / 36. * TAU;
+        let f = ring.sub(V(t.sin() * r, 0., t.cos() * r), Rot::y(t));
+        sc.blob(f, V(0., 0., 0.), V(1.9, 2.2, 1.2), red, BOW);
+        // The dark lining looks out at the top.
+        sc.blob(f, V(0., 1.7, -0.3), V(1.9, 1.1, 1.), dark, BOW);
+    }
+    let open = 1. - smooth(a.curl * 1.4);
+    let sway = a.sway.1 * 1.5
+        + (a.phase * 2.).sin() * 0.16 * a.run.max(a.walk * 0.5)
+        + (a.t * 2.3).sin() * 0.03;
+    let up = V(0., 1., 0.);
+    let mut front = Frame3 {
+        o: ring.at(V(0., -1.4, r + 1.4)),
+        m: Rot(level, up, level.cross(up)),
+    }
+    .sub(
+        V(0., 0., 0.),
+        Rot::z(sway).then(Rot::x(-0.36 + a.sway.0 * 0.7 - a.sway.2 * 0.05)),
+    );
+    // With the head down, it slides forward over the floor.
+    front.o.1 = front.o.1.max(1.5);
+    let room = ((front.o.1 - 1.5) / TAG).clamp(0., 1.);
+    let front = front.sub(V(0., 0., 0.), Rot::x(-(room.acos() - 0.36).max(0.)));
+    let (steel, shade) = (Mat::Solid(0xc9d0d6), Mat::Solid(0x7f8890));
+    let hoop = |sc: &mut Scene, f: Frame3, wide: f32, high: f32, thick: f32, mat: Mat| {
+        for i in 0..22 {
+            let t = i as f32 / 22. * TAU;
+            sc.ball(f, V(t.sin() * wide, t.cos() * high, 0.), thick, mat, BELL);
+        }
+    };
+    hoop(
+        sc,
+        front.sub(V(0., -2.2, 1.2), Rot::y(0.35)),
+        2.7,
+        3.3,
+        0.8,
+        steel,
+    );
+    if open < 0.3 {
+        return;
+    }
+    let low = front.sub(V(0., -5.8, 1.6), Rot::z(sway * 0.5));
+    hoop(
+        sc,
+        low.sub(V(0.3, 0., 0.), Rot::y(-0.5)),
+        2.,
+        2.,
+        0.42,
+        shade,
+    );
+    hoop(
+        sc,
+        low.sub(V(-0.3, -0.2, 0.3), Rot::y(0.6)),
+        2.,
+        2.,
+        0.42,
+        shade,
+    );
+    // The cup narrows toward the bottom, and the lid stands out a little.
+    let cup = low.sub(V(0., -14.1, 0.8), Rot::z(-sway * 0.4));
+    let high = 11.6;
+    hoop(
+        sc,
+        cup.sub(V(0., high + 0.7, 0.), Rot::ID),
+        1.2,
+        1.2,
+        0.5,
+        steel,
+    );
+    let n = 26;
+    for i in 0..=n {
+        let t = i as f32 / n as f32;
+        let lid = smooth((t - 0.78) * 20.) * (1. - 0.6 * smooth((t - 0.91) * 14.));
+        let wide = 2.75 + 0.75 * t + 0.5 * lid;
+        let at = V(0., high * t, 0.);
+        let b = sc.blob(cup, at, V(wide, 0.6, 0.85), Mat::Latte, BELL);
+        b.rest = V(0., t, 0.);
+        b.scale = V(1. / wide, 1. / high, 1.);
+    }
 }
 
 pub fn hat(sc: &mut Scene, kind: usize, h: Frame3, a: &Act) {

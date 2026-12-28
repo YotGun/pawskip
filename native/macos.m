@@ -18,17 +18,20 @@ extern Frame paw_toy(float scale, bool force);
 extern uint32_t paw_watch(uint32_t now, uint32_t flags);
 typedef struct { float x, y, w, h; int role, on, value; const uint8_t *label; uint32_t length; } Part;
 extern Part paw_part(uint32_t index);
-extern const uint8_t *paw_sound(uint32_t *length);
+
 extern void paw_news(const uint8_t *text, uint32_t length);
 // The same as in src/watch.rs.
 enum {Moved=1,Held=2,Visible=4,Arrow=8,Known=16,Cross=32,Busy=64,Keyed=128,Game=256,Away=512};
 enum {Show=1,Toy=2,Clear=4,Hold=8};
 // The switches in src/model.rs that this file has to know.
-enum {LeavesFullScreen=6,Shortcut=7};
+enum {LeavesFullScreen=5,Shortcut=6};
 static NSString *const Identity=@"io.github.yotgun.pawskip";
 static NSString *const ShowPanel=@"io.github.yotgun.pawskip.show";
 
 static const NSSize pageSize = {480, 756};
+// Below one where the panel would be taller than the display.
+static CGFloat fit=1;
+static NSSize fitted(void) {return NSMakeSize(round(pageSize.width*fit),round(pageSize.height*fit));}
 static int command(int op) { return paw_input(op,0,0); }
 // The plain check needs a runtime library that Rust does not link.
 static BOOL since(NSInteger major) {
@@ -330,15 +333,6 @@ static void findUpdate(void) {
     }] resume];
     [session finishTasksAndInvalidate];
 }
-static void playSound(void) {
-    static NSSound *playing;
-    uint32_t length=0;
-    const uint8_t *wave=paw_sound(&length);
-    if (!wave) return;
-    playing=[[NSSound alloc] initWithData:[NSData dataWithBytesNoCopy:(void*)wave length:length freeWhenDone:NO]];
-    [playing play];
-}
-
 static void displayFrame(NSWindow *window,Frame f,CGFloat scale) {
     displayLayer(window.contentView.layer,f,scale);
 }
@@ -391,7 +385,7 @@ static void displayFrame(NSWindow *window,Frame f,CGFloat scale) {
 }
 - (NSRect)accessibilityFrame {
     Part p=[self part];
-    return NSAccessibilityFrameInView(self.page,NSMakeRect(p.x,p.y,p.w,p.h));
+    return NSAccessibilityFrameInView(self.page,NSMakeRect(p.x*fit,p.y*fit,p.w*fit,p.h*fit));
 }
 - (BOOL)isAccessibilityEnabled {return YES;}
 - (BOOL)isAccessibilityFocused {return command(28)==(int)self.index;}
@@ -452,7 +446,7 @@ static void displayFrame(NSWindow *window,Frame f,CGFloat scale) {
 - (BOOL)acceptsFirstMouse:(NSEvent *)event {return YES;}
 - (void)mouse:(NSEvent*)event op:(int)op {
     NSPoint pt=[self convertPoint:event.locationInWindow fromView:nil];
-    int action=paw_input(op,pt.x,pt.y);
+    int action=paw_input(op,pt.x/fit,pt.y/fit);
     if (action==1) [self.window performWindowDragWithEvent:event];
     [self perform:action];
 }
@@ -561,13 +555,27 @@ static NSPanel *overlay(NSInteger level) {
 }
 - (void)show:(id)sender {
     [self makePage];
+    if (!page.visible) [self fitPage];
     command(9);
     reportStartup();
     [NSApp activateIgnoringOtherApps:YES];
     [page makeKeyAndOrderFront:nil];
     [page makeFirstResponder:page.contentView];
-    panelScale=page.backingScaleFactor;
+    panelScale=page.backingScaleFactor*fit;
     [self drawPage:YES];
+}
+// Large text settings leave little room, and the display that the panel was
+// last on may be gone.
+- (void)fitPage {
+    NSScreen *screen=page.screen?:NSScreen.mainScreen;
+    if (!screen) return;
+    CGFloat now=MAX(0.5,MIN(1,(NSHeight(screen.visibleFrame)-8)/pageSize.height));
+    BOOL seen=NO;
+    for (NSScreen *one in NSScreen.screens) seen|=NSIntersectsRect(one.frame,page.frame);
+    if (now==fit && seen) return;
+    fit=now;
+    [page setContentSize:fitted()];
+    [page center];
 }
 // The still panel is uploaded only when it changes. Its pet and toy are two
 // small layers on top.
@@ -583,12 +591,13 @@ static NSPanel *overlay(NSInteger level) {
     [CATransaction commit];
 }
 - (void)place:(CALayer*)layer frame:(Frame)f {
-    displayLayer(layer,f,panelScale);
-    if (f.pixels) layer.bounds=CGRectMake(0,0,f.width/panelScale,f.height/panelScale);
+    CGFloat pixels=panelScale/fit;
+    displayLayer(layer,f,pixels);
+    if (f.pixels) layer.bounds=CGRectMake(0,0,f.width/pixels,f.height/pixels);
     // Art is placed from the top, while plain layers count from the bottom.
-    CGFloat top=f.y/panelScale;
+    CGFloat top=f.y/pixels;
     BOOL flipped=page.contentView.layer.contentsAreFlipped;
-    layer.position=CGPointMake(f.x/panelScale,flipped?top:pageSize.height-top-layer.bounds.size.height);
+    layer.position=CGPointMake(f.x/pixels,flipped?top:fitted().height-top-layer.bounds.size.height);
 }
 - (void)toggle:(id)sender {command(8);[self tick];}
 - (void)menuWillOpen:(NSMenu*)menu {
@@ -652,7 +661,7 @@ static NSPanel *overlay(NSInteger level) {
     CFRunLoopSourceRef plug=IOPSCreateLimitedPowerNotification(plugged,(__bridge void*)self);
     if (plug) {CFRunLoopAddSource(CFRunLoopGetMain(),plug,kCFRunLoopCommonModes);CFRelease(plug);}
     if (!testing && !openedByLogin()) [self show:nil];
-    else if (testing) {[self makePage];panelScale=page.backingScaleFactor;[self drawPage:YES];}
+    else if (testing) {[self makePage];[self fitPage];panelScale=page.backingScaleFactor*fit;[self drawPage:YES];}
     [self schedule:0];
     watchVolume(YES);
     // Another copy that was started asks this one to show itself.
@@ -678,6 +687,8 @@ static NSPanel *overlay(NSInteger level) {
             y=y?copysign(fmax(fabs(y),1),y)*12:0;
         }
         if (fabs(x)>0.5 || fabs(y)>0.5) paw_input(19,x,y);
+        // A pet in deep sleep would only notice a moment later.
+        if (self->wakers) [self tick];
     }];
     monitors=[NSArray arrayWithObjects:clicks,wheel,nil];
 }
@@ -805,7 +816,7 @@ static void plugged(void *pet) {[(__bridge PawDelegate*)pet power];}
     [CATransaction setDisableActions:YES];
     [self step];
     [CATransaction commit];
-    playSound();
+    
     [self listenForShortcut];
 }
 // The pet moves to the window on the new display within one transaction, and
@@ -836,8 +847,8 @@ static void plugged(void *pet) {[(__bridge PawDelegate*)pet power];}
         NSPoint local=[page convertPointFromScreen:mouse];
         over=NSPointInRect(mouse,page.frame) && (page.keyWindow ||
             [NSWindow windowNumberAtPoint:mouse belowWindowWithWindowNumber:0]==page.windowNumber);
-        paw_input(0,local.x,pageSize.height-local.y);
-        CGFloat scale=page.backingScaleFactor;
+        paw_input(0,local.x/fit,(fitted().height-local.y)/fit);
+        CGFloat scale=page.backingScaleFactor*fit;
         BOOL resized=scale!=panelScale;
         panelScale=scale;
         if (page.occlusionState&NSWindowOcclusionStateVisible) [self drawPage:resized];
@@ -860,6 +871,7 @@ static void plugged(void *pet) {[(__bridge PawDelegate*)pet power];}
     BOOL panelRests=!page.visible || command(21);
     BOOL away=screen && !testing && paw_input(31,LeavesFullScreen,0) && fullScreen(screen);
     if (paused() || over || !screen || away) {
+        clicked=0;
         [self clear];
         paw_watch(0,Away);
         [self listen:NO];

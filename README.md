@@ -1,8 +1,8 @@
 # Pawskip
 
-A small Rust desktop companion for macOS and Windows 11. A pet chases your pointer, turns to show every side, plays with it, reacts to what you do and naps. The default pet is a fluffy gray brown tabby with a forehead M, white bib and socks, a ringed plume tail and a red bunny ear bowtie bell collar.
+A small Rust desktop companion for macOS and Windows 11. A pet chases your pointer, turns to show every side, plays with it, reacts to what you do and naps. The default pet is a fluffy gray brown tabby with a forehead M, white bib and socks, a ringed plume tail and a red bunny ear bowtie bell collar. There are six cats, eight dogs and two bunnies, and the dogs act like dogs.
 
-[![Pawskip in half a minute, from choosing a pet to its reactions and its nap](docs/Showcase.webp)](docs/Pawskip-Showcase.mp4)
+[![Pawskip in under a minute, from choosing a cat, dog or bunny to its reactions and its nap](docs/Showcase.webp)](docs/Pawskip-Showcase.mp4)
 
 Click the picture for the [full video](docs/Pawskip-Showcase.mp4) in 1080p.
 
@@ -15,7 +15,7 @@ Get the latest build from the [releases page](../../releases/latest). Nothing ne
 - **Windows 11 x64**. Extract `Pawskip-Windows-x64.zip` and start Pawskip.exe. The build is unsigned, so Windows may warn on the first start. Choose **More info** and then **Run anyway**.
 - **macOS 12 or later on Apple silicon or Intel**. Extract `Pawskip-macOS.zip` and open Pawskip. The app is not notarized, so allow it once under **System Settings, Privacy & Security, Open Anyway**.
 
-<img src="docs/Settings.png" width="360" alt="The Pawskip panel with a playground, eight pets, hats, collars and cursors">
+<img src="docs/Settings.png" width="360" alt="The Pawskip panel with a playground, cats, dogs and bunnies, hats, collars and cursors">
 
 The [motion study](docs/Chase.mp4) shows the pet in action. Both are drawn by the shipping code.
 
@@ -43,7 +43,35 @@ The [motion study](docs/Chase.mp4) shows the pet in action. Both are drawn by th
 
 In between it blinks, twitches its ears and looks around. Every coat has its own favorites, and bunnies wash their ears, thump and stand up tall where cats stretch and scratch.
 
-The little games take turns. The pet rolls the toy away with its paws, wiggles and pounces on it, or has a long stretch. The toy always rolls back to the click point.
+### Dogs
+
+Dogs answer to all the same things, in their own way.
+
+<img src="docs/Dogs.png" alt="The eight dogs, a white husky with a coffee cup tag, a black lab mix, a golden, a Shiba, a corgi, a beagle, a dalmatian and a poodle">
+
+| You | The dog |
+| --- | --- |
+| Click left or right | Snaps at the toy from that side |
+| Click the middle | Rears up and slams down into a play bow |
+| Hold the button | Plays tug of war with the toy |
+| Click quickly | Digs with both paws until the dirt flies |
+| Drag a file, a window or anything else | Carries it along in its mouth |
+| Scroll | Chases its own tail. One notch is a whole turn |
+| Scroll sideways | Rolls over |
+| Change the volume | Barks louder or quieter, and folds its ears when you mute. Huskies and beagles howl |
+| Type | Sits and tilts its head from side to side |
+| Point at a link | Points at it with one paw up and a straight tail |
+| Shake gently | Rolls on its back for a belly rub |
+| Stroke the dog | Leans in and drums with a hind leg |
+| Shake hard | Spins, drops on its bottom with spiral eyes and shakes itself off |
+| Wait for a busy computer | Sits up and begs |
+| Stop for one second | Plays, stretches or scratches, then turns around once and lies down |
+
+It wags its tail and pants with its tongue out. Huskies and Shibas sleep curled up with the tail over the nose, the others flat with the chin on the floor.
+
+### Toys
+
+The little games take turns. A cat rolls the toy away with its paws, wiggles and pounces on it, or has a long stretch. The toy always rolls back to the click point.
 
 The toys move as well. The yarn rolls, the mouse runs, the fish swims, the butterfly flaps, the feather rocks as it falls and the ball stretches with speed. Mouse, fish and feather point the way they go. Everything moves at the refresh rate of the display.
 
@@ -53,17 +81,16 @@ The panel has three pages.
 
 **Look**
 
-- Pick Tabby, Ginger, Tuxedo, Calico, Siamese, Smoky, Bunny or Snow bunny. The playground at the top runs the real pet, so move and click inside it to play. Left alone for half a minute, it naps to save power.
+- Pick a companion under **Cats** (Tabby, Ginger, Tuxedo, Calico, Siamese, Smoky), **Dogs** (White husky, Lab mix, Golden, Shiba, Corgi, Beagle, Dalmatian, Poodle) or **Bunnies** (Bunny, Snow bunny). The playground at the top runs the real pet, so move and click inside it to play. Left alone for half a minute, it naps to save power.
 - Pick **None** or one of eleven hats, from the brown bunny hood to a wizard hat.
-- The collar is separate from hats. The red bowtie is on from the start, and there are a blue one, a bell band, a bandana, pearls and **None**.
+- The collar is separate from hats. The red bowtie is on from the start, and there are a blue one, a bell band, a bandana, pearls, a coffee cup tag and **None**. The white husky comes with the coffee cup tag.
 - Pick the ball, yarn, mouse, fish, feather, butterfly or laser dot as the pointer, or **System** for the usual arrow with a pet that still follows. The center of each toy is the click point.
 - Drag the slider to change the pet size from 44 to 140 pixels.
 
 **Habits**
 
 - **Movement** has two ways to go after the pointer. **Chase** is the default, where the pet runs at its own speed and has to catch up. **Follow** always keeps up.
-- Idle tricks, dizzy spells, scroll rolls, the voice on volume changes and the typing buddy each have a switch.
-- **Sounds** adds soft meows, purrs and a little bell. It is off until you want it.
+- Idle tricks, dizzy spells, scroll rolls, the words on volume changes and the typing buddy each have a switch.
 - **Hide in full screen** sends the pet away while an app fills the display. It is off, because many people like company there.
 
 **App**
@@ -72,7 +99,7 @@ The panel has three pages.
 - **Start at login** (**Start with Windows**) brings the pet out by itself. Pawskip asks about it once, on the first start, and stays in the background when it starts this way. Nothing needs to be installed.
 - **Pause** hides the pet and restores the normal pointer. **Control + Option + P** on a Mac and **Ctrl + Alt + F9** on Windows do the same from every program, and a switch turns the shortcut off. The menu bar or tray icon has Open, Pause and Quit.
 - **When closed** picks what the X does. **Hide to Dock** (**Hide to tray** on Windows) is the default and keeps the pet running. Click the Dock or tray icon to bring the panel back. **Quit** ends Pawskip right away.
-- **Look for updates** compares your version with the latest release and links to it. Pawskip never does that by itself.
+- **Check for updates** compares your version with the latest release and links to it. Pawskip never does that by itself.
 
 Everything in the panel works with Tab, the arrow keys and Space, and has a name for VoiceOver and Narrator.
 
@@ -88,7 +115,7 @@ On Windows a helper process owns the temporary arrow and restores it even if the
 
 ## Privacy
 
-Pawskip collects nothing and has no account. It looks at the place and shape of the pointer, at whether a key was pressed but never at which text you write, and at whether an app fills the display. The settings are one small file on your computer. The only connection goes to GitHub, when you press **Look for updates**.
+Pawskip collects nothing and has no account. It looks at the place and shape of the pointer, at whether a key was pressed but never at which text you write, and at whether an app fills the display. The settings are one small file on your computer. The only connection goes to GitHub, when you press **Check for updates**.
 
 ## Uninstall
 
@@ -122,10 +149,10 @@ On Windows run `scripts/windows.ps1`. [Release.md](docs/Release.md) covers signi
 | --- | --- |
 | `src/rig.rs` | Software 3D renderer, sticker outline, contour lines and shadow |
 | `src/figure.rs` | Skeleton, poses and gaits |
+| `src/dog.rs` | Dog breeds, their coats and everything they do differently |
 | `src/coat.rs` | Fur patterns, faces and the karakusa collar print |
 | `src/wear.rs` | Hats and collars |
 | `src/model.rs` | Settings, pointer chase and idle timing |
-| `src/sound.rs` | Meows, purrs and the bell, all computed |
 | `src/ui.rs` | Settings panel and playground |
 | `src/watch.rs` | When the pet may be on screen |
 | `native/macos.m`, `src/windows.rs` | Overlay windows and pointer handling |

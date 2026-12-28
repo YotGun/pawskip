@@ -1,6 +1,7 @@
 //! Flat paint for every surface. Colors are looked up in the figure's rest
 //! space, so markings stay attached to the body while it bends and turns.
 use crate::{
+    dog,
     model::bunny,
     rig::{Frame3, V},
 };
@@ -17,6 +18,8 @@ pub enum Mat {
         front: bool,
     },
     Tail,
+    /// The muzzle of a dog.
+    Snout,
     /// Cotton with vine scrolls, red or blue.
     Cloth {
         blue: bool,
@@ -34,6 +37,18 @@ pub enum Mat {
     FrogEye,
     Party,
     Leaf,
+    /// A paper cup in a metal frame.
+    Latte,
+}
+/// Where the eyes are and what they look like.
+pub struct Eyes {
+    pub at: (f32, f32),
+    pub size: (f32, f32),
+    pub iris: u32,
+    /// How much of the eye is pupil.
+    pub pupil: f32,
+    pub ring: u32,
+    pub ink: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -177,7 +192,7 @@ const PUPIL: u32 = 0x17130f;
 
 /// Quick inline sine and cosine. Accurate to about one part in ten thousand,
 /// far finer than a pixel of paint, and much cheaper than the library calls.
-trait Wave {
+pub trait Wave {
     fn wave(self) -> f32;
     fn cowave(self) -> f32;
 }
@@ -200,7 +215,7 @@ impl Wave for f32 {
     }
 }
 
-fn hyp(x: f32, y: f32) -> f32 {
+pub fn hyp(x: f32, y: f32) -> f32 {
     (x * x + y * y).sqrt()
 }
 fn seg(px: f32, py: f32, a: (f32, f32), b: (f32, f32)) -> f32 {
@@ -217,9 +232,17 @@ fn dash(px: f32, py: f32, a: (f32, f32), b: (f32, f32), w: f32) -> bool {
 
 impl Look {
     pub fn color(&self, mat: Mat, p: V) -> u32 {
-        let f = &FURS[self.pet];
+        let fur = matches!(
+            mat,
+            Mat::Head | Mat::Body | Mat::Snout | Mat::Tail | Mat::Ear { .. } | Mat::Leg { .. }
+        );
+        if let Some(b) = dog::breed(self.pet).filter(|_| fur) {
+            return dog::paint(self, b, mat, p);
+        }
+        let f = &FURS[self.pet % FURS.len()];
         let striped = self.pet < 2;
         match mat {
+            Mat::Snout => f.base,
             Mat::Solid(c) => c,
             Mat::Head => self.head(f, p),
             Mat::Body => self.body(f, p, striped),
@@ -421,6 +444,33 @@ impl Look {
                     0xe98a92
                 }
             }
+            Mat::Latte => {
+                // From the bottom at 0 to the lid at 1, and across from -1 to 1.
+                let V(x, y, _) = p;
+                const CHROME: u32 = 0xb4bbc2;
+                const ENAMEL: u32 = 0xfdfbf6;
+                if x.abs() > 0.84 || !(0.04..0.96).contains(&y) {
+                    return CHROME;
+                }
+                // The green badge on the sleeve, with a paw print.
+                let (u, v) = (x.abs() * 3.5, (y - 0.465) * 14.);
+                let r = hyp(u, v);
+                if r < 2.5 {
+                    let pad = hyp(u / 1.05, (v + 0.62) / 0.78) < 1.;
+                    let toe = hyp(u - 0.5, v - 0.98) < 0.44 || hyp(u - 1.32, v - 0.3) < 0.42;
+                    return if r > 2.15 || pad || toe {
+                        ENAMEL
+                    } else {
+                        0x2f9e48
+                    };
+                }
+                match y {
+                    y if y > 0.70 && (y - 0.82).abs() < 0.018 => CHROME,
+                    y if (0.22..0.69).contains(&y) => 0xb98650,
+                    y if (y - 0.695).abs() < 0.016 || (y - 0.21).abs() < 0.016 => CHROME,
+                    _ => ENAMEL,
+                }
+            }
             Mat::Leaf => {
                 if p.0.abs() < 0.55 {
                     0x5f9a48
@@ -574,16 +624,11 @@ impl Look {
         f.base
     }
 
-    fn face(&self, f: &Fur, side: f32, x: f32, y: f32) -> Option<u32> {
-        let bunny = bunny(self.pet);
-        let (ex, ey) = if bunny { (10., 1.2) } else { (8.8, 0.8) };
-        let (rx, ry) = if bunny { (2.9, 3.5) } else { (3.7, 4.2) };
+    /// The eyes in every mood, for anyone who has two of them.
+    pub fn eyes(&self, e: &Eyes, side: f32, x: f32, y: f32) -> Option<u32> {
+        let ((ex, ey), (rx, ry)) = (e.at, e.size);
         let (dx, dy) = (side - ex, y - ey);
-        // Closed eyes have to stand out from every patch.
-        let ink = match self.pet {
-            CALICO if x < 0. => 0xa8989a,
-            _ => f.ink,
-        };
+        let pale = FURS[self.pet % FURS.len()].light;
         if self.dizzy > 0.02 {
             let (sx, r) = (x.signum(), hyp(dx, dy));
             if r < 6.1 {
@@ -598,41 +643,60 @@ impl Look {
         } else if self.happy > 0.5 {
             // Two little arches.
             if dx.abs() < 3.9 && (dy - 0.9 + dx * dx * 0.17).abs() < 0.82 {
-                return Some(ink);
+                return Some(e.ink);
             }
             if self.pet < 2 && hyp(dx / 5.2, dy / 3.2) < 1. {
-                return Some(f.light);
+                return Some(pale);
             }
         } else if self.lid > 0.55 {
             // Resting lashes, a flat curve that dips in the middle.
             if dx.abs() < 3.6 && (dy + 1.7 - dx * dx * 0.13).abs() < 0.72 {
-                return Some(ink);
+                return Some(e.ink);
             }
             if self.pet < 2 && hyp(dx / 5., (dy + 1.) / 2.6) < 1. {
-                return Some(f.light);
+                return Some(pale);
             }
         } else {
             let open = 1. - self.lid * 1.4;
-            let e = hyp(dx / rx, dy / (ry * open));
-            if e < 1. {
+            let r = hyp(dx / rx, dy / (ry * open));
+            if r < 1. {
                 // Highlights sit on the same side of both eyes.
                 let gx = x - x.signum() * ex;
                 if hyp(gx + 1.0, dy - 1.5) < 1.0 {
                     return Some(0xffffff);
                 }
-                if bunny {
-                    return Some(PUPIL);
-                }
-                let pupil = hyp(dx / (rx * 0.74), (dy - 0.1) / (ry * open * 0.86));
-                return Some(if pupil < 1. || e > 0.93 {
+                let tall = e.pupil * 1.16;
+                let pupil = hyp(dx / (rx * e.pupil), (dy - 0.1) / (ry * open * tall));
+                return Some(if pupil < 1. || r > 0.93 {
                     PUPIL
                 } else {
-                    f.iris
+                    e.iris
                 });
             }
             if hyp(dx / (rx + 1.35), dy / (ry * open + 1.35)) < 1. {
-                return Some(f.ring);
+                return Some(e.ring);
             }
+        }
+        None
+    }
+
+    fn face(&self, f: &Fur, side: f32, x: f32, y: f32) -> Option<u32> {
+        let bunny = bunny(self.pet);
+        let eyes = Eyes {
+            at: if bunny { (10., 1.2) } else { (8.8, 0.8) },
+            size: if bunny { (2.9, 3.5) } else { (3.7, 4.2) },
+            iris: f.iris,
+            // A bunny's eyes are all pupil.
+            pupil: if bunny { 9. } else { 0.74 },
+            ring: f.ring,
+            // Closed eyes have to stand out from every patch.
+            ink: match self.pet {
+                CALICO if x < 0. => 0xa8989a,
+                _ => f.ink,
+            },
+        };
+        if let Some(c) = self.eyes(&eyes, side, x, y) {
+            return Some(c);
         }
         let ny = if bunny { -2.4 + self.sniff } else { -4.4 };
         let d = y - ny;

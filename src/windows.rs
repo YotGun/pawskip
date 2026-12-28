@@ -22,7 +22,6 @@ use windows_sys::{
     Win32::{
         Foundation::*,
         Graphics::{Dwm::*, Gdi::*},
-        Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT},
         Security::SECURITY_ATTRIBUTES,
         System::{
             Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED},
@@ -648,9 +647,32 @@ unsafe fn tray(hwnd: HWND, mode: u32) -> bool {
     }
     Shell_NotifyIconW(mode, &info) != 0
 }
+/// Puts the hidden panel in the middle of the main display.
+unsafe fn center(hwnd: HWND) {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as _,
+        ..Default::default()
+    };
+    GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY), &mut info);
+    let r = info.rcWork;
+    let scale = panel_scale(hwnd);
+    SetWindowPos(
+        hwnd,
+        null_mut(),
+        (r.left + r.right - (W * scale) as i32) / 2,
+        (r.top + r.bottom - (H * scale) as i32) / 2,
+        0,
+        0,
+        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+    );
+}
 unsafe fn show(hwnd: HWND) {
     cmd(9);
     report_startup();
+    // The display it was last on may be gone.
+    if MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL).is_null() {
+        center(hwnd);
+    }
     ShowWindow(hwnd, SW_SHOW);
     SetForegroundWindow(hwnd);
 }
@@ -1000,22 +1022,7 @@ unsafe fn make_windows() -> (HWND, HWND) {
         null(),
     );
     let pet = overlay();
-    let mut info = MONITORINFO {
-        cbSize: size_of::<MONITORINFO>() as _,
-        ..Default::default()
-    };
-    GetMonitorInfoW(MonitorFromWindow(main, MONITOR_DEFAULTTOPRIMARY), &mut info);
-    let r = info.rcWork;
-    let scale = panel_scale(main);
-    SetWindowPos(
-        main,
-        null_mut(),
-        (r.left + r.right - (W * scale) as i32) / 2,
-        (r.top + r.bottom - (H * scale) as i32) / 2,
-        0,
-        0,
-        SWP_NOSIZE | SWP_NOZORDER,
-    );
+    center(main);
     (main, pet)
 }
 
@@ -1068,12 +1075,6 @@ unsafe fn look(main: HWND) {
             }
         }
     });
-    let mut length = 0;
-    let wave = paw_sound(&mut length);
-    if !wave.is_null() {
-        let how = SND_MEMORY | SND_ASYNC | SND_NODEFAULT;
-        PlaySoundW(wave as _, null_mut(), how);
-    }
 }
 /// Pauses from every program. Another one may own these keys already, and then
 /// they stay with it.
@@ -1713,7 +1714,7 @@ unsafe fn start() {
     drop(LIVE.take());
     volume::stop();
     UnregisterHotKey(main, 1);
-    PlaySoundW(null(), null_mut(), 0);
+
     tray(main, NIM_DELETE);
     DestroyWindow(pet);
     DestroyWindow(main);

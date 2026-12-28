@@ -2,6 +2,7 @@
 //! 100 units tall. The figure faces +z and stands on y = 0.
 use crate::{
     coat::{Look, Mat},
+    dog,
     model::{bunny, smooth, Say, Settings},
     rig::*,
     wear,
@@ -11,19 +12,25 @@ use std::f32::consts::{PI, TAU};
 macro_rules! key {
     ($($f:ident),+) => {
         /// One blendable pose.
-        #[derive(Clone, Copy, Debug)]
+        #[derive(Clone, Copy, Debug, Default)]
         pub struct Key { $(pub $f: f32,)+ pub paw: [V; 4] }
         impl Key {
-            fn mix(self, o: Key, t: f32) -> Key {
+            pub fn mix(self, o: Key, t: f32) -> Key {
                 let paw = std::array::from_fn(|i| self.paw[i].mix(o.paw[i], t));
                 Key { $($f: self.$f + (o.$f - self.$f) * t,)+ paw }
+            }
+            /// Adds `t` times another pose, which may be a difference of two.
+            pub fn plus(self, o: Key, t: f32) -> Key {
+                let paw = std::array::from_fn(|i| self.paw[i] + o.paw[i] * t);
+                Key { $($f: self.$f + o.$f * t,)+ paw }
             }
         }
     };
 }
 key!(
     hip_y, hip_z, chest_y, chest_z, arch, neck_y, neck_z, nod, turn, lean, tail_up, tail_curl,
-    tail_side, ear_back, ear_out, ear_l, ear_r, flop, perk, lid, lift, roll, twist
+    tail_side, ear_back, ear_out, ear_l, ear_r, flop, perk, lid, lift, roll, twist, bow, jaw,
+    tongue
 );
 
 /// Things a bored pet does by itself.
@@ -103,16 +110,31 @@ pub struct Act {
     pub load: f32,
     /// No more letters over a sleeper.
     pub hush: f32,
+    /// The rest is for dogs. Quick clicks make them dig.
+    pub dig: f32,
+    /// On its back for a belly rub.
+    pub belly: f32,
+    /// The page moved sideways when the roll began, and which way it turns.
+    pub aside: bool,
+    pub way: f32,
+    /// The circle before lying down, from 0 to 1.
+    pub settle: f32,
+    /// Where a dog's tail is in its swing, and how happy it is about it.
+    pub wag: (f32, f32),
+    /// The grip of a dog that holds on to the toy.
+    pub tug: f32,
+    /// What is left of a move that was cut short, on top of the pose.
+    pub slip: Key,
 }
 
 pub const TAP: f32 = 0.36;
 
-const FL: usize = 0;
-const FR: usize = 1;
-const BL: usize = 2;
-const BR: usize = 3;
+pub const FL: usize = 0;
+pub const FR: usize = 1;
+pub const BL: usize = 2;
+pub const BR: usize = 3;
 
-fn paws(front: (f32, f32), back: (f32, f32), spread: (f32, f32)) -> [V; 4] {
+pub fn paws(front: (f32, f32), back: (f32, f32), spread: (f32, f32)) -> [V; 4] {
     [
         V(-spread.0, front.0, front.1),
         V(spread.0, front.0, front.1),
@@ -120,7 +142,7 @@ fn paws(front: (f32, f32), back: (f32, f32), spread: (f32, f32)) -> [V; 4] {
         V(spread.1, back.0, back.1),
     ]
 }
-fn stand(bunny: bool) -> Key {
+pub fn stand(bunny: bool) -> Key {
     Key {
         hip_y: if bunny { 21.5 } else { 22.5 },
         hip_z: -14.,
@@ -145,10 +167,13 @@ fn stand(bunny: bool) -> Key {
         lift: 0.,
         roll: 0.,
         twist: 0.,
+        bow: 0.,
+        jaw: 0.,
+        tongue: 0.,
         paw: paws((4.2, 13.), (4.2, -14.), (6.8, 8.)),
     }
 }
-fn sit(bunny: bool) -> Key {
+pub fn sit(bunny: bool) -> Key {
     Key {
         hip_y: if bunny { 14.5 } else { 15.5 },
         hip_z: if bunny { -6. } else { -8. },
@@ -196,7 +221,7 @@ fn loaf(bunny: bool) -> Key {
         ..stand(bunny)
     }
 }
-fn gallop(bunny: bool, phase: f32) -> Key {
+pub fn gallop(bunny: bool, phase: f32) -> Key {
     let base = stand(bunny);
     // One is fully stretched and zero is tucked.
     let open = 0.5 + 0.5 * phase.cos();
@@ -242,7 +267,7 @@ fn gallop(bunny: bool, phase: f32) -> Key {
     }
     k
 }
-fn walk(bunny: bool, phase: f32) -> Key {
+pub fn walk(bunny: bool, phase: f32) -> Key {
     if bunny {
         // Bunnies hop at every speed, just with a smaller stride.
         return stand(true).mix(gallop(true, phase), 0.6);
@@ -262,7 +287,7 @@ fn walk(bunny: bool, phase: f32) -> Key {
 }
 
 /// Ease along a list of `(time, value)` stops.
-fn track(t: f32, stops: &[(f32, f32)]) -> f32 {
+pub fn track(t: f32, stops: &[(f32, f32)]) -> f32 {
     for w in stops.windows(2) {
         if t < w[1].0 {
             return w[0].1 + (w[1].1 - w[0].1) * smooth((t - w[0].0) / (w[1].0 - w[0].0));
@@ -277,7 +302,7 @@ fn chance(cell: f32, salt: f32) -> f32 {
 }
 /// A small bump that comes once in every `every` seconds, never at the same
 /// point twice. Returns its strength and which one it is.
-fn now_and_then(t: f32, every: f32, length: f32, salt: f32) -> (f32, f32) {
+pub fn now_and_then(t: f32, every: f32, length: f32, salt: f32) -> (f32, f32) {
     let cell = (t / every).floor();
     let start = (0.1 + 0.75 * chance(cell, salt)) * (every - length);
     let u = (t - cell * every - start) / length;
@@ -289,7 +314,7 @@ fn now_and_then(t: f32, every: f32, length: f32, salt: f32) -> (f32, f32) {
     (bump, cell)
 }
 /// Eyelids of a pet that is awake. Every fourth blink or so is a double one.
-fn blink(t: f32) -> f32 {
+pub fn blink(t: f32) -> f32 {
     let (one, cell) = now_and_then(t, 3.7, 0.17, 1.);
     let again = if chance(cell, 2.) < 0.27 {
         now_and_then(t - 0.26, 3.7, 0.17, 1.).0
@@ -299,7 +324,7 @@ fn blink(t: f32) -> f32 {
     smooth(one.max(again) * 1.7)
 }
 /// Quick flicks of one ear, now left and now right.
-fn flick(t: f32) -> (f32, f32) {
+pub fn flick(t: f32) -> (f32, f32) {
     let (up, cell) = now_and_then(t, 5.3, 0.42, 3.);
     let v = up * (0.6 + 0.4 * (t * 52.).cos());
     if chance(cell, 4.) < 0.5 {
@@ -309,6 +334,19 @@ fn flick(t: f32) -> (f32, f32) {
     }
 }
 
+/// The pose without what is left of the last one.
+pub fn plain(pet: usize, a: &Act) -> Key {
+    match dog::breed(pet) {
+        Some(b) => dog::pose(b, a),
+        None => pose(pet, a),
+    }
+}
+/// How far the head turns toward something at this angle from the nose. Right
+/// behind the pet there is no better side, so it looks ahead.
+pub fn glance(to: f32) -> f32 {
+    let to = (to + PI).rem_euclid(TAU) - PI;
+    to.clamp(-0.85, 0.85) * (1. - smooth((to.abs() - 2.2) / 0.9))
+}
 fn pose(pet: usize, a: &Act) -> Key {
     let bunny = bunny(pet);
     let still = 1. - a.run.max(a.walk);
@@ -340,10 +378,9 @@ fn pose(pet: usize, a: &Act) -> Key {
     }
     // Look toward the pointer with the head first.
     let to = a.ball.0.atan2(a.ball.1) - a.yaw;
-    let to = (to + PI).rem_euclid(TAU) - PI;
     let near = (a.ball.0.hypot(a.ball.1) - 18.).clamp(0., 24.) / 24.;
     let look = (1. - a.lie) * (1. - a.wash) * near;
-    k.turn += to.clamp(-0.85, 0.85) * look;
+    k.turn += glance(to) * look;
     k.nod += 0.10 * look * still;
 
     // Signs of life while it is awake.
@@ -358,7 +395,7 @@ fn pose(pet: usize, a: &Act) -> Key {
         k.perk += 0.32 * now_and_then(a.t, 7.9, 1.3, 5.).0.powf(0.4) * awake * still;
     }
     if a.curious > 0. {
-        let side = if a.yaw < 0. { 1. } else { -1. };
+        let side = (-4. * a.yaw.sin()).clamp(-1., 1.);
         k.lean += side * 0.27 * a.curious * (1. - 0.5 * a.run);
         k.neck_y += 1.6 * a.curious;
         k.nod -= 0.04 * a.curious;
@@ -598,6 +635,12 @@ fn pose(pet: usize, a: &Act) -> Key {
     k
 }
 
+/// The turn of a pet that rolls. It counts in full before the pet is all
+/// curled up, so that half a turn always looks the same from both sides.
+pub fn rolled(a: &Act) -> f32 {
+    a.spin * (a.curl * 1.7).min(1.)
+}
+
 /// One slap at the toy, `t` seconds after the click.
 fn swat(k: &mut Key, bunny: bool, a: &Act, left: bool, t: f32) {
     let (i, sign) = if left { (FL, -1.) } else { (FR, 1.) };
@@ -618,7 +661,7 @@ fn swat(k: &mut Key, bunny: bool, a: &Act, left: bool, t: f32) {
 }
 
 /// A paw print on the toy, or as far toward it as the leg goes.
-fn reach(a: &Act, sign: f32, most: f32) -> V {
+pub fn reach(a: &Act, sign: f32, most: f32) -> V {
     let goal = Rot::y(a.yaw).inv(V(a.ball.0, 0., a.ball.1));
     let from = V(sign * 6., 0., 7.);
     let d = goal - from;
@@ -735,14 +778,18 @@ fn trick(k: &mut Key, bunny: bool, a: &Act) {
     }
 }
 
-const HEAD: u8 = 1;
+pub const HEAD: u8 = 1;
 const LEG: u8 = 2;
-const TAIL: u8 = 6;
+pub const TAIL: u8 = 6;
 
 /// Build the figure. The result can be rendered at any size.
 pub fn build(s: Settings, a: &Act) -> (Scene, Look) {
     let bunny = bunny(s.pet);
-    let k = pose(s.pet, a);
+    let breed = dog::breed(s.pet);
+    let mut k = plain(s.pet, a).plus(a.slip, 1.);
+    for v in [&mut k.lid, &mut k.jaw, &mut k.tongue] {
+        *v = v.max(0.);
+    }
     let mut sc = Scene::default();
     sc.blobs.reserve(320);
     // Rolling happens around the middle of the body, not around the feet.
@@ -751,26 +798,28 @@ pub fn build(s: Settings, a: &Act) -> (Scene, Look) {
     let root = Frame3 {
         o: V(0., k.lift + mid, 0.),
         m: Rot::y(a.yaw + k.twist)
-            .then(Rot::x(a.spin * a.curl))
+            .then(Rot::x(if breed.is_some() { 0. } else { rolled(a) }))
             .then(Rot::z(k.roll)),
     }
     .sub(V(0., -mid, 0.), Rot::ID);
 
-    let hip = V(0., k.hip_y, k.hip_z);
-    let chest = V(0., k.chest_y, k.chest_z);
-    let mid = hip.mix(chest, 0.5) + V(0., k.arch, 0.);
+    // A bowed back bends to one side, with both ends on the other.
+    let hip = V(-k.bow * 0.5, k.hip_y, k.hip_z);
+    let chest = V(-k.bow * 0.5, k.chest_y, k.chest_z);
+    let mid = hip.mix(chest, 0.5) + V(k.bow * 1.6, k.arch, 0.);
     let along = |t: f32| {
         let (p, q) = (hip.mix(mid, t), mid.mix(chest, t));
         (p.mix(q, t), (q - p).unit())
     };
     let spine = |t: f32| {
         let (at, z) = along(t);
-        root.sub(at, Rot(V(1., 0., 0.), z.cross(V(1., 0., 0.)), z))
+        let x = V(0., 1., 0.).cross(z).unit();
+        root.sub(at, Rot(x, z.cross(x), z))
     };
-    let (r_hip, r_mid, r_chest) = if bunny {
-        (18., 16.6, 13.4)
-    } else {
-        (16.6, 15.4, 14.6)
+    let (r_hip, r_mid, r_chest) = match breed {
+        Some(b) => b.body,
+        None if bunny => (18., 16.6, 13.4),
+        None => (16.6, 15.4, 14.6),
     };
     for i in 0..=8 {
         let t = i as f32 / 8.;
@@ -784,7 +833,7 @@ pub fn build(s: Settings, a: &Act) -> (Scene, Look) {
     }
 
     let h = Frame3 {
-        o: root.at(chest + V(0., k.neck_y, k.neck_z)),
+        o: root.at(chest + V(-k.bow * 0.5, k.neck_y, k.neck_z)),
         m: root
             .m
             .then(Rot::y(k.turn))
@@ -808,7 +857,9 @@ pub fn build(s: Settings, a: &Act) -> (Scene, Look) {
         });
     }
     if !bunny {
-        let ruff = sc.blob(neck, V(0., -2., 6.5), V(9.5, 9., 8.), Mat::Body, 0);
+        let big = breed.map_or(1., |b| b.ruff);
+        let r = V(9.5, 9., 8.) * big;
+        let ruff = sc.blob(neck, V(0., -2., 6.5), r, Mat::Body, 0);
         ruff.rest = V(0., -3., 17.);
     }
 
@@ -816,7 +867,9 @@ pub fn build(s: Settings, a: &Act) -> (Scene, Look) {
     let first = sc.blobs.len();
     let covered = s.hat == 1 || s.hat == 4;
     let cheeks = s.hat != 1;
-    if bunny {
+    if let Some(b) = breed {
+        dog::head(&mut sc, h, b, &k, a, covered);
+    } else if bunny {
         sc.blob(h, V(0., 0., 0.), V(19.4, 17.8, 17.8), Mat::Head, HEAD);
         sc.blob(h, V(0., -5.8, 5.), V(17., 10.4, 13.6), Mat::Head, HEAD);
     } else {
@@ -845,7 +898,7 @@ pub fn build(s: Settings, a: &Act) -> (Scene, Look) {
             );
         }
     }
-    if !covered {
+    if !covered && breed.is_none() {
         for sign in [-1., 1.] {
             ear(&mut sc, h, sign, bunny, a.curl, &k);
         }
@@ -861,7 +914,7 @@ pub fn build(s: Settings, a: &Act) -> (Scene, Look) {
     });
     let crown = crown.fold(f32::MIN, f32::max);
 
-    if a.curl > 0.05 {
+    if a.curl > 0.05 && breed.is_none() {
         // Fur closes over the belly and the collar, so it rolls like a ball.
         let r = 19.5 * smooth(a.curl);
         let ball = sc.blob(root, V(0., middle, 0.), V(r, r, r), Mat::Body, 0);
@@ -904,7 +957,11 @@ pub fn build(s: Settings, a: &Act) -> (Scene, Look) {
         toe.rest = V(0., -9., 0.);
     }
 
-    tail(&mut sc, root.sub(hip, Rot::ID), spine(0.), bunny, a, &k);
+    let (base, hips) = (root.sub(hip, Rot::ID), spine(0.));
+    match breed {
+        Some(b) => dog::tail(&mut sc, base, hips, b, a, &k),
+        None => tail(&mut sc, base, hips, bunny, a, &k),
+    }
     wear::collar(&mut sc, s, root, neck.o, h, a);
     (
         sc,
@@ -927,11 +984,13 @@ pub fn build(s: Settings, a: &Act) -> (Scene, Look) {
                 };
                 (a.yawn * 1.2).max(bow).max(say)
             },
-            happy: a.love.max(if a.meow > 0.2 && a.meow < 1.22 {
-                1.
-            } else {
-                0.
-            }),
+            happy: a
+                .love
+                .max(if breed.is_none() && a.meow > 0.2 && a.meow < 1.22 {
+                    1.
+                } else {
+                    0.
+                }),
             dizzy: a.dizzy,
             spin: a.t * 7.,
             sniff: if bunny {
@@ -1003,6 +1062,7 @@ fn tail(sc: &mut Scene, base: Frame3, hips: Frame3, bunny: bool, a: &Act, k: &Ke
     let mut at = base.local(hips.at(V(0., 5., -10.))) - V(0., 9. * a.lie.max(a.sit * 0.7), 0.);
     let n = 28;
     let step = 47. / n as f32;
+    let floor = 1. - smooth(a.curl * 1.6);
     for i in 0..=n {
         let s = i as f32 / n as f32;
         let lift = k.tail_up + k.tail_curl * s * 1.6;
@@ -1016,8 +1076,8 @@ fn tail(sc: &mut Scene, base: Frame3, hips: Frame3, bunny: bool, a: &Act, k: &Ke
         let r = 4. + 3.5 * (PI * (0.06 + 0.80 * s)).sin();
         let world = base.at(at);
         let ground = r * 0.8 - world.1;
-        if ground > 0. && a.curl < 0.5 {
-            at = at + base.m.inv(V(0., ground, 0.));
+        if ground > 0. {
+            at = at + base.m.inv(V(0., ground * floor, 0.));
         }
         let z = dir * -1.;
         let x = V(0., 1., 0.).cross(z);

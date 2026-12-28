@@ -1,5 +1,5 @@
 use crate::{
-    figure::{Act, Antic, NUDGES, TAP},
+    figure::{self, Act, Antic, Key, NUDGES, TAP},
     rig::TILT,
 };
 use std::{
@@ -9,7 +9,7 @@ use std::{
     path::PathBuf,
 };
 
-pub const PETS: [&str; 8] = [
+pub const PETS: [&str; 16] = [
     "Tabby",
     "Ginger",
     "Tuxedo",
@@ -18,10 +18,32 @@ pub const PETS: [&str; 8] = [
     "Siamese",
     "Smoky",
     "Snow bunny",
+    "White husky",
+    "Lab mix",
+    "Golden",
+    "Shiba",
+    "Corgi",
+    "Beagle",
+    "Dalmatian",
+    "Poodle",
 ];
 /// Whether that companion is a rabbit.
 pub fn bunny(pet: usize) -> bool {
     matches!(pet, 3 | 7)
+}
+/// Whether that companion is a dog.
+pub fn dog(pet: usize) -> bool {
+    pet >= WHITE_HUSKY
+}
+pub const WHITE_HUSKY: usize = 8;
+/// The panel shows one kind at a time. Saved files keep the older numbers.
+pub const KINDS: [(&str, &[usize]); 3] = [
+    ("Cats", &[0, 1, 2, 4, 5, 6]),
+    ("Dogs", &[8, 9, 10, 11, 12, 13, 14, 15]),
+    ("Bunnies", &[3, 7]),
+];
+pub fn kind(pet: usize) -> usize {
+    KINDS.iter().position(|k| k.1.contains(&pet)).unwrap_or(0)
 }
 pub const HATS: [&str; 12] = [
     "None",
@@ -37,14 +59,18 @@ pub const HATS: [&str; 12] = [
     "Daisies",
     "Santa",
 ];
-pub const COLLARS: [&str; 6] = [
+pub const COLLARS: [&str; 7] = [
     "None",
     "Red bowtie",
     "Blue bowtie",
     "Bell band",
     "Bandana",
     "Pearls",
+    "Coffee tag",
 ];
+/// The first collar everyone wears, and the one of the white husky.
+pub const BOWTIE: usize = 1;
+pub const LATTE: usize = 6;
 pub const TOYS: [&str; 8] = [
     "Ball",
     "Yarn",
@@ -57,8 +83,7 @@ pub const TOYS: [&str; 8] = [
 ];
 /// The usual arrow instead of a toy.
 pub const SYSTEM: usize = 5;
-/// The panel groups things by kind. Saved files keep the older numbers.
-pub const PET_ORDER: [usize; 8] = [0, 1, 2, 4, 5, 6, 3, 7];
+/// The arrow comes last on the panel.
 pub const TOY_ORDER: [usize; 8] = [0, 1, 2, 3, 4, 6, 7, 5];
 /// How the pet moves.
 pub const MOVES: [&str; 2] = ["Follow", "Chase"];
@@ -79,17 +104,18 @@ pub const DIZZY: usize = 1;
 pub const ROLLS: usize = 2;
 pub const TALKS: usize = 3;
 pub const TYPES: usize = 4;
-pub const SOUNDS: usize = 5;
-pub const LEAVES: usize = 6;
+pub const LEAVES: usize = 5;
 /// This one is on the last page.
-pub const HOTKEY: usize = 7;
-pub const HABITS: [(&str, &str); 8] = [
-    ("Idle tricks", "Plays, stretches and washes while you rest"),
-    ("Dizzy spells", "Falls over when you shake the pointer hard"),
-    ("Scroll rolls", "Curls up and rolls while a page moves"),
+pub const HOTKEY: usize = 6;
+pub const HABITS: [(&str, &str); 7] = [
+    ("Idle tricks", "Plays, stretches and grooms while you rest"),
+    ("Dizzy spells", "Gets dizzy when you shake the pointer hard"),
+    (
+        "Scroll rolls",
+        "Rolls or chases its tail while a page moves",
+    ),
     ("Chatty", "Says something when the volume changes"),
     ("Typing buddy", "Sits up and watches while you type"),
-    ("Sounds", "Soft meows, purrs and a little bell"),
     (
         "Hide in full screen",
         "Leaves while an app fills the display",
@@ -134,7 +160,7 @@ impl Default for Settings {
             quit: false,
             chase: true,
             asked: false,
-            on: std::array::from_fn(|i| !matches!(i, SOUNDS | LEAVES)),
+            on: std::array::from_fn(|i| i != LEAVES),
             theme: 0,
         }
     }
@@ -160,6 +186,8 @@ impl Settings {
     pub const MAX: u8 = 140;
     /// Earlier versions had a slider here, and its last step had no limit.
     const FOLLOW: usize = 18;
+    /// Where each switch is saved. An earlier version kept another one at 5.
+    const BITS: [usize; HABITS.len()] = [0, 1, 2, 3, 4, 6, 7];
     /// Top speed in points per second. Nothing means that it always keeps up.
     pub fn top(self) -> Option<f32> {
         self.chase.then_some(700.)
@@ -182,7 +210,7 @@ impl Settings {
             chase: next().is_none_or(|v| v < Self::FOLLOW),
             asked: next() == Some(1),
             on: next().map_or(Self::default().on, |v| {
-                std::array::from_fn(|i| v >> i & 1 == 1)
+                Self::BITS.map(|bit| v >> bit & 1 == 1)
             }),
             theme: next().filter(|v| *v < THEMES.len()).unwrap_or(0),
         })
@@ -211,7 +239,7 @@ impl Settings {
                 self.quit as u8,
                 if self.chase { 5 } else { Self::FOLLOW },
                 self.asked as u8,
-                (0..self.on.len()).fold(0, |v, i| v | (self.on[i] as usize) << i),
+                (self.on.iter().zip(Self::BITS)).fold(0, |v, (on, bit)| v | (*on as usize) << bit),
                 self.theme
             );
             if fs::write(&tmp, data).is_ok() {
@@ -355,6 +383,10 @@ pub struct Chase {
     last_yaw: f32,
     wobble: (f32, f32, f32),
     words: usize,
+    /// Seconds a dog keeps digging after quick clicks.
+    digging: f32,
+    /// Who was drawn last, and in which pose.
+    shown: Option<(usize, Key)>,
 }
 /// Clicks this close together go to alternating paws.
 const COMBO: f32 = 0.5;
@@ -382,6 +414,10 @@ fn games(pet: usize) -> [Antic; 6] {
         // Tuxedo and Siamese are hunters.
         2 | 5 => [Pounce, Wash, Push, Pounce, Scratch, Stretch],
         3 | 7 => [Push, Wash, Stretch, Pounce, Scratch, Push],
+        // Huskies, the Shiba and the poodle are a bit above it all.
+        8 | 11 | 15 => [Push, Stretch, Pounce, Wash, Scratch, Stretch],
+        // The other dogs want to play.
+        9.. => [Pounce, Push, Wash, Pounce, Scratch, Push],
         _ => GAMES,
     }
 }
@@ -441,6 +477,8 @@ impl Default for Chase {
             last_yaw: 0.45,
             wobble: (0., 0., 0.),
             words: 0,
+            digging: 0.,
+            shown: None,
         }
     }
 }
@@ -491,7 +529,7 @@ impl Chase {
         self.rouse();
     }
     /// The volume changed, so the pet has something to say. `way` is 1 for
-    /// louder, 2 for quieter, 3 for muted and 4 for sound again.
+    /// louder, 2 for quieter, 3 for muted and 4 for no longer muted.
     pub fn meow(&mut self, way: i32) {
         if !self.rules.talks {
             return;
@@ -500,7 +538,8 @@ impl Chase {
         let going = self.act.meow > 0.2 && self.act.meow < 1.2;
         let same = (way == 3) == (self.act.say == Say::Hush);
         if going && same {
-            self.act.meow = self.act.meow.max(0.75);
+            // Right before the second bark.
+            self.act.meow = self.act.meow.max(0.8);
         } else {
             self.act.meow = 1.3;
             self.act.say = match way {
@@ -555,8 +594,10 @@ impl Chase {
     }
     pub fn step(&mut self, dt: f32, mouse: Pt, screen: Pt, size: f32, down: bool, precision: bool) {
         let dt = dt.clamp(0.001, 0.1);
+        let before = self.act;
         let k = size / 100.;
         let depth = TILT.sin();
+        let dog = dog(self.pet);
         let gap = if precision { 60. } else { 50. };
         if self.prev.is_none() {
             // Arrive beside the pointer on the side with more room.
@@ -624,6 +665,9 @@ impl Chase {
                 b => b & 1 != 0,
             };
             q.past = if combo { q.tap } else { 9. };
+            if combo {
+                self.digging = 0.55;
+            }
             q.both = fresh & 4 != 0;
             q.tap = 0.;
             if asleep {
@@ -632,6 +676,10 @@ impl Chase {
             self.quiet = 0.;
             self.antic = Antic::None;
         }
+
+        self.digging = (self.digging - dt).max(0.);
+        let dig = (self.digging > 0. && !self.dragging) as u8 as f32;
+        q.dig += (dig - q.dig) * (1. - (-dt * 16.).exp());
 
         // Hard shaking spins the pet until it drops. Gentle shaking tickles.
         let quick = shift.0.abs() > 180. * dt;
@@ -697,6 +745,12 @@ impl Chase {
         let stroked = self.stroked > 45. && self.linger > 0.5;
         let love = (stroked || self.purr > 0.) as u8 as f32;
         q.love += (love - q.love) * (1. - (-dt * if love > 0. { 7. } else { 3. }).exp());
+        // Dogs roll over for it.
+        let belly = (dog && self.purr > 0.25 && q.tumble <= 0.) as u8 as f32;
+        q.belly += (belly - q.belly) * (1. - (-dt * if belly > 0. { 9. } else { 8. }).exp());
+        if q.belly < 0.004 {
+            q.belly = 0.;
+        }
 
         // Someone who types gets company, but no show.
         self.typed = if self.typing && self.rules.types {
@@ -754,12 +808,17 @@ impl Chase {
             self.purr = 0.;
         }
         // Nothing here shows a pet that gets anywhere, so it stays in place.
-        // That is falling over, circling and standing on the hind legs.
-        let rooted = q.tumble > 0. || self.purr > 0. || (q.both && q.tap < TAP);
+        // That is falling over, circling and standing on the hind legs. A dog
+        // also has to be up again after a belly rub, and done shaking itself
+        // off after a dizzy spell.
+        let upside = dog && q.belly > 0.05;
+        let shakes = dog && q.dizzy > 0.1;
+        let rooted = q.tumble > 0. || self.purr > 0. || upside || shakes || (q.both && q.tap < TAP);
         if rooted {
             // The chase goes on once it is back on its feet.
         } else if self.dragging {
-            goal = mouse - Pt(dir.0 * k, dir.1 * k * depth) * 27.;
+            // Dogs carry it in the mouth, which is further ahead than the paws.
+            goal = mouse - Pt(dir.0 * k, dir.1 * k * depth) * if dog { 40. } else { 27. };
         } else if leap {
             goal = mouse - Pt(dir.0 * k, dir.1 * k * depth) * 24.;
         } else if petting || playing {
@@ -818,7 +877,7 @@ impl Chase {
         } else if dist < gap * 1.5 {
             self.rush = f32::MAX;
         } else {
-            self.rush = (self.rush * (1. + 5. * dt)).min(f32::MAX);
+            self.rush = (self.rush * (1. + 4.5 * dt)).min(f32::MAX);
         }
         let top = match self.top {
             Some(v) if leap => v.max(700.),
@@ -897,7 +956,9 @@ impl Chase {
 
         let d = rel(self.pos - self.push);
         q.ball = (d.0, d.1);
-        if v > 12. && self.quiet < START {
+        let travels = dist > gap * 1.6 && !playing && !rooted;
+        if v > 12. && (self.quiet < START || travels) {
+            // Someone on the way is not at rest, however long the pointer is.
             self.quiet = self.quiet.min(0.2);
         }
         // A game is an interlude. The usual routine waits until it is over.
@@ -918,12 +979,27 @@ impl Chase {
         if q.tumble > 0. {
             // Show the belly side on.
             want = if q.yaw < 0. { -1.25 } else { 1.25 };
+            if dog {
+                // It lands on its bottom and looks at you.
+                want *= 0.4;
+            }
         }
         self.sideways = (self.sideways - dt).max(0.);
-        if self.sideways > 0. && q.tumble <= 0. {
+        // Only in place. On the run, it faces where it goes.
+        let aside = self.sideways > 0. && q.tumble <= 0. && v < 60.;
+        if aside {
             want = 1.4 * q.yaw.signum();
         }
-        if self.purr > 0. && q.tumble <= 0. && !self.rules.still {
+        if upside {
+            want = 1.1 * q.yaw.signum();
+        }
+        if q.curl <= 0. {
+            // Whatever it starts, it finishes.
+            q.aside = aside;
+        }
+        // Turning around takes a moment.
+        q.way += (self.way - q.way) * (1. - (-dt * 14.).exp());
+        if self.purr > 0. && q.tumble <= 0. && !self.rules.still && !dog {
             // Purring pets turn in a happy little circle.
             q.yaw = wrap(q.yaw + dt * TAU / 2.4);
         } else {
@@ -946,7 +1022,7 @@ impl Chase {
             }
             let least = if moving { 9. } else { 13. } * dt;
             let owed = self.scroll * (1. - (-dt * 14.).exp());
-            let turn = (owed * self.way).clamp(least, 26. * dt) * self.way;
+            let turn = (owed * self.way).clamp(least, if dog { 17. } else { 26. } * dt) * self.way;
             self.scroll -= turn.abs().min(self.scroll.abs()) * self.scroll.signum();
             let from = q.spin;
             q.spin = wrap(from + turn);
@@ -969,6 +1045,8 @@ impl Chase {
         // Idle beats in the order of the reel. Sit, wash, grow drowsy with
         // heavy eyelids, yawn, sink down slowly, nap.
         let busy = petting
+            || upside
+            || shakes
             || self.purr > 0.
             || curl > 0.
             || q.meow > 0.
@@ -978,6 +1056,10 @@ impl Chase {
             || q.tap < 0.6
             || q.tumble > 0.
             || q.startle < 0.3;
+        if busy && !petting {
+            // The routine starts over afterwards, not somewhere in the middle.
+            self.quiet = self.quiet.min(START - 0.01);
+        }
         let on = |from: f32, to: f32| ((from..to).contains(&rest) && !busy) as u8 as f32;
         let ease = |v: &mut f32, to: f32, up: f32| {
             let rate = if to > *v { up } else { 16. };
@@ -995,9 +1077,55 @@ impl Chase {
         ease(&mut q.yawn, on(3.2, 3.75), 9.);
         ease(&mut q.lie, on(3.9, 1e9), 3.2);
         ease(&mut q.doze, on(3.1, 1e9) * 0.5 + on(4.3, 1e9) * 0.5, 3.);
+        // Dogs turn around once before they lie down.
+        q.settle = if busy {
+            0.
+        } else {
+            ((rest - 3.15) / 0.95).clamp(0., 1.)
+        };
         self.nap = if self.asleep() { self.nap + dt } else { 0. };
         self.act.hush = smooth(self.nap + 2. - DEEP);
+        if dog {
+            // The swing goes on from wherever it is, whatever the mood. A happy
+            // tail swings wider and only a little faster.
+            let (swing, joy) = &mut self.act.wag;
+            *swing = (*swing + dt * (4.8 + 4. * *joy)).rem_euclid(std::f32::consts::TAU);
+            let (now, to) = (*joy, crate::dog::joy(&self.act));
+            self.act.wag.1 = now + (to - now) * (1. - (-dt * 6.).exp());
+        }
+        let tug = (dog && self.act.hold && self.act.tap > 0.3) as u8 as f32;
+        self.act.tug += (tug - self.act.tug) * (1. - (-dt * 11.).exp());
         self.trail(dt, k);
+        self.ease_over(dt, &before);
+    }
+    /// A trick that is cut short, a button that is let go or a click in the
+    /// middle of another one would make the pet jump into its next pose. It
+    /// gets there from wherever it was instead.
+    fn ease_over(&mut self, dt: f32, before: &Act) {
+        let a = &mut self.act;
+        let cut = a.antic != before.antic
+            || a.tap < before.tap
+            || a.hold != before.hold
+            || a.meow > before.meow
+            || a.startle < before.startle
+            || (a.settle - before.settle).abs() > 1.5 * dt;
+        let pose = figure::plain(self.pet, a);
+        match self.shown {
+            Some((pet, last)) if pet == self.pet && cut => {
+                a.slip = last.plus(pose, -1.);
+                // Whole turns make no difference.
+                a.slip.twist = wrap(a.slip.twist);
+                a.slip.roll = wrap(a.slip.roll);
+            }
+            Some((pet, _)) if pet == self.pet => {
+                // Up to half a turn takes longer than a paw.
+                let twist = a.slip.twist * (-dt * 12.).exp();
+                a.slip = Key::default().plus(a.slip, (-dt * 20.).exp());
+                a.slip.twist = twist;
+            }
+            _ => a.slip = Key::default(),
+        }
+        self.shown = Some((self.pet, pose.plus(a.slip, 1.)));
     }
     /// Hats, bows and bells lag behind the body on small springs.
     fn trail(&mut self, dt: f32, k: f32) {
@@ -1082,12 +1210,22 @@ mod tests {
         assert_eq!(Settings::default().collar, 1);
         // Switches and the theme came last. Files without them get the usual.
         assert_eq!(new.on, Settings::default().on);
-        assert!(!new.on[SOUNDS] && new.on[TRICKS]);
+        assert!(!new.on[LEAVES] && new.on[TRICKS]);
         let all = Settings::parse("7 11 7 5 72 0 5 1 33 2").unwrap();
-        assert!(all.on[TRICKS] && all.on[SOUNDS] && !all.on[DIZZY]);
+        assert_eq!(all.on, std::array::from_fn(|i| i == TRICKS));
+        // Every switch keeps its place in the file.
+        let some = Settings::parse("0 0 0 1 72 0 5 1 97 0").unwrap();
+        assert!(some.on[LEAVES] && !some.on[HOTKEY] && !some.on[TYPES]);
+        let some = Settings::parse("0 0 0 1 72 0 5 1 128 0").unwrap();
+        assert!(some.on[HOTKEY] && !some.on[LEAVES]);
         assert_eq!((all.pet, all.hat, all.toy, all.theme), (7, 11, 7, 2));
         assert_eq!(Settings::parse("0 0 0 1 72 0 5 1 33 9").unwrap().theme, 0);
-        assert!(Settings::parse("0 0 0 6 72").is_none());
+        assert!(Settings::parse("0 0 0 7 72").is_none());
+        // Every pet is in exactly one group.
+        let mut all: Vec<_> = KINDS.iter().flat_map(|k| k.1).copied().collect();
+        all.sort();
+        assert!(all.into_iter().eq(0..PETS.len()));
+        assert!((0..PETS.len()).all(|p| dog(p) == (kind(p) == 1)));
     }
     #[test]
     fn it_faces_and_trails_the_pointer() {
@@ -1266,7 +1404,8 @@ mod tests {
             for _ in 0..150 {
                 let from = c.pos;
                 hold(&mut c, Pt(950., 100.), 1);
-                assert!((c.pos - from).len() * 60. < 2600.);
+                let fast = (c.pos - from).len() * 60.;
+                assert!(fast < 2600., "{fast} {:?}", c.act);
             }
             assert!((c.pos - Pt(950., 100.)).len() < 60.);
             // Out of a nap, it stands up first.
@@ -1505,6 +1644,59 @@ mod tests {
             }
             c.meow(1);
             assert_eq!(c.act.meow > 0., rules.talks);
+        }
+    }
+    #[test]
+    fn dogs_answer_in_their_own_way() {
+        let new = |pet: usize| {
+            let mut c = Chase {
+                pet,
+                toy: true,
+                top: Some(700.),
+                ..Chase::default()
+            };
+            hold(&mut c, Pt(400., 400.), 40);
+            c
+        };
+        for pet in [0, WHITE_HUSKY, WHITE_HUSKY + 1] {
+            // Quick clicks make only a dog dig, which ends by itself.
+            let mut c = new(pet);
+            for i in 0..60 {
+                let down = i % 12 < 4;
+                c.step(1. / 60., Pt(400., 400.), SCREEN, 72., down, false);
+            }
+            assert!(c.act.dig > 0.8);
+            hold(&mut c, Pt(400., 400.), 90);
+            assert!(c.act.dig < 0.05);
+            // A gentle shake is a belly rub for dogs and a circle for cats.
+            let mut c = new(pet);
+            let mut most = 0f32;
+            for i in 0..150 {
+                let x = 400. + 25. * (i as f32 / 60. * TAU * 2.5).sin();
+                hold(&mut c, Pt(x, 400.), 1);
+                most = most.max(c.act.belly);
+            }
+            assert_eq!(most > 0.9, dog(pet), "{most}");
+            hold(&mut c, Pt(400., 400.), 240);
+            assert!(c.act.belly == 0. && c.act.tumble == 0.);
+            // One notch is one round after the tail, and it ends facing ahead.
+            let (mut c, mut all) = (new(pet), 0.);
+            c.scroll(0., 12.);
+            for _ in 0..120 {
+                let from = c.act.spin;
+                hold(&mut c, Pt(400., 400.), 1);
+                all += wrap(c.act.spin - from);
+            }
+            assert!((all / TAU - 1.).abs() < 0.05 && c.act.spin == 0., "{all}");
+            // It turns around once before it naps.
+            let mut c = new(pet);
+            let mut seen = [false; 2];
+            for _ in 0..900 {
+                hold(&mut c, Pt(400., 400.), 1);
+                seen[0] |= (0.3..0.7).contains(&c.act.settle);
+                seen[1] |= c.act.settle == 1.;
+            }
+            assert!(seen == [true; 2] && c.asleep());
         }
     }
     #[test]
